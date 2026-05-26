@@ -1,0 +1,15 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true
+  },
+  "exclude": [
+    "apps/admin-app",
+    "dist",
+    "dist-client",
+    "supabase",
+    "apps/admin-app/dist",
+    "apps/admin-app/apps",
+    "node_modules"
+  ]
+}

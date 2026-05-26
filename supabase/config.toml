@@ -1,0 +1,8 @@
+[functions.create-payment-proof-upload]
+verify_jwt = false
+
+[functions.dispatch-operational-alert]
+verify_jwt = false
+
+[functions.run-operational-health-check]
+verify_jwt = false

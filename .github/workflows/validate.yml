@@ -1,0 +1,27 @@
+name: Validate
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    env:
+      EXPO_PUBLIC_SUPABASE_URL: https://ci-validation.supabase.co
+      EXPO_PUBLIC_SUPABASE_ANON_KEY: ci_anon_key_for_release_validation_1234567890
+      EXPO_PUBLIC_BUSINESS_WHATSAPP: "51987654321"
+      EXPO_PUBLIC_ENABLE_LOCAL_ADMIN: "false"
+      EXPO_PUBLIC_ADMIN_DEMO_PIN: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.19.4
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run release:preflight

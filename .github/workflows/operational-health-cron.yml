@@ -1,0 +1,21 @@
+name: Operational Health Cron
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    env:
+      EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_HEALTH_URL }}
+      EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_HEALTH_ANON_KEY }}
+      APPMAYDA_HEALTH_CHECK_SECRET: ${{ secrets.APPMAYDA_HEALTH_CHECK_SECRET }}
+      APPMAYDA_HEALTH_ALERT_CHANNELS: ${{ vars.APPMAYDA_HEALTH_ALERT_CHANNELS || 'webhook,slack,email,whatsapp' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.19.4
+      - run: npm run health:cron
