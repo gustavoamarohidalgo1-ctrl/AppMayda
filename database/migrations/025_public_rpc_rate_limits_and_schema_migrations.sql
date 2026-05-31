@@ -79,7 +79,7 @@ create or replace function public.assert_rpc_rate_limit(
 returns void
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   effective_bucket text := regexp_replace(lower(coalesce(nullif(trim(bucket_input), ''), 'rpc')), '[^a-z0-9_.:-]+', '-', 'g');

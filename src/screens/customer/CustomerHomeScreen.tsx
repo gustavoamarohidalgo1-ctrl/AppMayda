@@ -137,6 +137,12 @@ export function CustomerHomeScreen({
         }}
       />
 
+      <ShoppingPathPanel
+        hasFavorites={favoriteProducts.length > 0}
+        hasLastOrder={Boolean(customerBenefitStats.lastOrder)}
+        styles={styles}
+      />
+
       <TodayHighlightsPanel
         dealProduct={dealProduct}
         essentialProduct={quickBuyProducts[0]}
@@ -275,6 +281,78 @@ export function CustomerHomeScreen({
         onOpen={setSelectedProduct}
       />
     </>
+  );
+}
+
+function ShoppingPathPanel({
+  hasFavorites,
+  hasLastOrder,
+  styles,
+}: {
+  hasFavorites: boolean;
+  hasLastOrder: boolean;
+  styles: CustomerStyles;
+}) {
+  const firstStep = hasLastOrder
+    ? 'Repite tu ultimo pedido'
+    : hasFavorites
+      ? 'Empieza por favoritos'
+      : 'Elige productos';
+
+  return (
+    <View style={styles.shoppingPathPanel}>
+      <View style={styles.shoppingPathHeader}>
+        <View>
+          <Text style={styles.eyebrow}>Compra guiada</Text>
+          <Text style={styles.shoppingPathTitle}>Del carrito a la entrega en 3 pasos</Text>
+        </View>
+        <View style={styles.shoppingPathBadge}>
+          <Text style={styles.shoppingPathBadgeText}>Rapido</Text>
+        </View>
+      </View>
+      <View style={styles.shoppingPathSteps}>
+        <ShoppingPathStep
+          icon={<ShoppingCart color="#2563eb" size={16} strokeWidth={2.7} />}
+          label="Arma"
+          styles={styles}
+          text={firstStep}
+        />
+        <ShoppingPathStep
+          icon={<CreditCard color="#0f766e" size={16} strokeWidth={2.7} />}
+          label="Paga"
+          styles={styles}
+          text="Efectivo, Yape o Plin"
+        />
+        <ShoppingPathStep
+          icon={<Truck color="#b45309" size={16} strokeWidth={2.7} />}
+          label="Recibe"
+          styles={styles}
+          text="Delivery o recojo"
+        />
+      </View>
+    </View>
+  );
+}
+
+function ShoppingPathStep({
+  icon,
+  label,
+  styles,
+  text,
+}: {
+  icon: ReactNode;
+  label: string;
+  styles: CustomerStyles;
+  text: string;
+}) {
+  return (
+    <View style={styles.shoppingPathStep}>
+      <View style={styles.shoppingPathIcon}>{icon}</View>
+      <View style={styles.shoppingPathCopy}>
+        <Text style={styles.shoppingPathStepLabel}>{label}</Text>
+        <Text numberOfLines={2} style={styles.shoppingPathStepText}>{text}</Text>
+      </View>
+    </View>
   );
 }
 

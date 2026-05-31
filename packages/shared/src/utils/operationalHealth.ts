@@ -3,7 +3,7 @@ import type { AdminOrder } from '../services/adminOrderService';
 import type { AppErrorEvent } from './errorMonitoring';
 import type { OutboxEntry } from './outbox';
 
-export const EXPECTED_SCHEMA_MIGRATION_VERSION = '033';
+export const EXPECTED_SCHEMA_MIGRATION_VERSION = '049';
 
 export type RpcRateLimitAlert = {
   bucket: string;

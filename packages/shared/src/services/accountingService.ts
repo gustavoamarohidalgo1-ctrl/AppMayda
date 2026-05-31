@@ -3,6 +3,7 @@ import {
   sortOperatingExpenses,
   type OperatingExpense,
 } from '../utils/accounting';
+import { normalizeStoreId } from '../utils/multiStore';
 import { readJsonStorage, writeJsonStorage } from './storageService';
 import { isSupabaseConfigured, supabaseFetch } from './supabaseClient';
 
@@ -32,6 +33,7 @@ const toSupabaseExpense = (expense: OperatingExpense) => ({
   note: expense.note ?? null,
   paid_by: expense.paidBy ?? null,
   payment_method: expense.paymentMethod,
+  store_id: normalizeStoreId(expense.storeId),
 });
 
 const fromSupabaseExpense = (row: Record<string, unknown>): OperatingExpense =>
@@ -45,6 +47,7 @@ const fromSupabaseExpense = (row: Record<string, unknown>): OperatingExpense =>
     note: typeof row.note === 'string' ? row.note : undefined,
     paidBy: typeof row.paid_by === 'string' ? row.paid_by : undefined,
     paymentMethod: String(row.payment_method ?? 'Efectivo') as OperatingExpense['paymentMethod'],
+    storeId: typeof row.store_id === 'string' ? row.store_id : undefined,
   });
 
 export const loadOperatingExpenses = async () => {

@@ -4,8 +4,9 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 
 import type { AuditEvent } from '@appmayda/shared/admin';
 
-type AuditCategoryFilter = 'all' | 'cash' | 'high' | 'order' | 'payment' | 'product' | 'security' | 'stock' | 'user';
+type AuditCategoryFilter = 'all' | 'cash' | 'config' | 'high' | 'order' | 'payment' | 'product' | 'security' | 'stock' | 'user';
 type AuditDateFilter = '30d' | '7d' | 'all' | 'today';
+type AuditRiskFilter = 'all' | 'high' | 'normal';
 
 const auditCategoryOptions: Array<{ label: string; value: AuditCategoryFilter }> = [
   { label: 'Todos', value: 'all' },
@@ -17,6 +18,13 @@ const auditCategoryOptions: Array<{ label: string; value: AuditCategoryFilter }>
   { label: 'Caja', value: 'cash' },
   { label: 'Seguridad', value: 'security' },
   { label: 'Usuario', value: 'user' },
+  { label: 'Config', value: 'config' },
+];
+
+const auditRiskOptions: Array<{ label: string; value: AuditRiskFilter }> = [
+  { label: 'Todo riesgo', value: 'all' },
+  { label: 'Alto', value: 'high' },
+  { label: 'Normal', value: 'normal' },
 ];
 
 const auditDateOptions: Array<{ label: string; value: AuditDateFilter }> = [
@@ -80,6 +88,10 @@ const matchesAuditCategory = (event: AuditEvent, category: AuditCategoryFilter) 
     return event.entityType === 'product' || event.action.includes('price');
   }
 
+  if (category === 'stock') {
+    return event.entityType === 'stock' || event.action.includes('stock') || event.action.includes('inventory');
+  }
+
   if (category === 'security') {
     return event.action.includes('login') || event.action.includes('session') || event.action.includes('admin_user');
   }
@@ -88,8 +100,22 @@ const matchesAuditCategory = (event: AuditEvent, category: AuditCategoryFilter) 
     return event.entityType === 'admin_user';
   }
 
+  if (category === 'config') {
+    return event.entityType === 'category' || event.entityType === 'promotion' || event.action.includes('config') || event.action.includes('restore');
+  }
+
   return event.entityType === category;
 };
+
+const isCriticalAuditEvent = (event: AuditEvent) =>
+  event.riskLevel === 'high' ||
+  event.action.includes('payment') ||
+  event.action.includes('cash') ||
+  event.action.includes('admin_user') ||
+  event.action.includes('price') ||
+  event.action.includes('stock') ||
+  event.action.includes('cancel') ||
+  event.action.includes('restore');
 
 export function AuditTrailPanel({
   events,
@@ -104,16 +130,27 @@ export function AuditTrailPanel({
 }) {
   const [categoryFilter, setCategoryFilter] = useState<AuditCategoryFilter>('all');
   const [dateFilter, setDateFilter] = useState<AuditDateFilter>('all');
+  const [riskFilter, setRiskFilter] = useState<AuditRiskFilter>('all');
   const [actionQuery, setActionQuery] = useState('');
   const [actorQuery, setActorQuery] = useState('');
+  const [entityQuery, setEntityQuery] = useState('');
+  const [storeQuery, setStoreQuery] = useState('');
   const filteredEvents = useMemo(() => {
     const normalizedActionQuery = actionQuery.trim().toLowerCase();
     const normalizedActorQuery = actorQuery.trim().toLowerCase();
+    const normalizedEntityQuery = entityQuery.trim().toLowerCase();
+    const normalizedStoreQuery = storeQuery.trim().toLowerCase();
     const startTime = getDateFilterStart(dateFilter);
 
     return events.filter((event) => {
+      const metadataStoreId = typeof event.metadata?.storeId === 'string'
+        ? event.metadata.storeId
+        : typeof event.metadata?.store_id === 'string'
+          ? event.metadata.store_id
+          : '';
       const createdTime = Date.parse(event.createdAt);
       const matchesDate = startTime === 0 || (!Number.isNaN(createdTime) && createdTime >= startTime);
+      const matchesRisk = riskFilter === 'all' || event.riskLevel === riskFilter;
       const matchesAction =
         !normalizedActionQuery ||
         event.action.toLowerCase().includes(normalizedActionQuery) ||
@@ -123,12 +160,20 @@ export function AuditTrailPanel({
         !normalizedActorQuery ||
         event.actorEmail.toLowerCase().includes(normalizedActorQuery) ||
         event.deviceId.toLowerCase().includes(normalizedActorQuery);
+      const matchesStore =
+        !normalizedStoreQuery ||
+        metadataStoreId.toLowerCase().includes(normalizedStoreQuery);
+      const matchesEntity =
+        !normalizedEntityQuery ||
+        event.entityId.toLowerCase().includes(normalizedEntityQuery) ||
+        event.entityType.toLowerCase().includes(normalizedEntityQuery);
 
-      return matchesAuditCategory(event, categoryFilter) && matchesDate && matchesAction && matchesActor;
+      return matchesAuditCategory(event, categoryFilter) && matchesDate && matchesRisk && matchesAction && matchesActor && matchesEntity && matchesStore;
     });
-  }, [actionQuery, actorQuery, categoryFilter, dateFilter, events]);
+  }, [actionQuery, actorQuery, categoryFilter, dateFilter, entityQuery, events, riskFilter, storeQuery]);
   const visibleEvents = typeof maxEvents === 'number' ? filteredEvents.slice(0, maxEvents) : filteredEvents;
   const highRiskCount = events.filter((event) => event.riskLevel === 'high').length;
+  const criticalEvents = filteredEvents.filter(isCriticalAuditEvent).slice(0, 5);
   const criticalSummary = [
     { label: 'Pagos', value: events.filter((event) => matchesAuditCategory(event, 'payment')).length },
     { label: 'Caja', value: events.filter((event) => matchesAuditCategory(event, 'cash')).length },
@@ -155,6 +200,29 @@ export function AuditTrailPanel({
             {item.label} {item.value}
           </Text>
         ))}
+      </View>
+
+      <View style={styles.criticalBox} testID="admin-audit-critical-center">
+        <Text style={styles.criticalTitle}>Cambios criticos</Text>
+        {criticalEvents.length > 0 ? (
+          criticalEvents.map((event) => (
+            <View key={`critical-${event.id}`} style={styles.criticalLine}>
+              <View style={styles.criticalCopy}>
+                <Text numberOfLines={1} style={styles.criticalAction}>
+                  {event.action.replace(/_/g, ' ')}
+                </Text>
+                <Text numberOfLines={1} style={styles.criticalMeta}>
+                  {event.entityType}:{event.entityId} · {event.actorEmail || 'local'} · {formatAuditDate(event.createdAt)}
+                </Text>
+              </View>
+              <Text style={event.riskLevel === 'high' ? styles.criticalRiskHigh : styles.criticalRiskNormal}>
+                {event.riskLevel === 'high' ? 'Alto' : 'Auditado'}
+              </Text>
+            </View>
+          ))
+        ) : (
+          <Text style={styles.emptyText}>Sin cambios criticos con los filtros actuales.</Text>
+        )}
       </View>
 
       {filterable ? (
@@ -193,6 +261,22 @@ export function AuditTrailPanel({
             })}
           </ScrollView>
 
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
+            {auditRiskOptions.map((option) => {
+              const isActive = riskFilter === option.value;
+
+              return (
+                <Pressable
+                  key={option.value}
+                  style={[styles.dateChip, isActive && styles.dateChipActive]}
+                  onPress={() => setRiskFilter(option.value)}
+                >
+                  <Text style={[styles.dateChipText, isActive && styles.dateChipTextActive]}>{option.label}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
           <View style={styles.filterInputs}>
             <TextInput
               autoCapitalize="none"
@@ -209,6 +293,22 @@ export function AuditTrailPanel({
               style={styles.filterInput}
               value={actorQuery}
               onChangeText={setActorQuery}
+            />
+            <TextInput
+              autoCapitalize="none"
+              placeholder="Entidad"
+              placeholderTextColor="#94a3b8"
+              style={styles.filterInput}
+              value={entityQuery}
+              onChangeText={setEntityQuery}
+            />
+            <TextInput
+              autoCapitalize="none"
+              placeholder="Tienda"
+              placeholderTextColor="#94a3b8"
+              style={styles.filterInput}
+              value={storeQuery}
+              onChangeText={setStoreQuery}
             />
           </View>
         </View>
@@ -227,7 +327,7 @@ export function AuditTrailPanel({
                 {event.action.replace(/_/g, ' ')}
               </Text>
               <Text numberOfLines={1} style={styles.auditDetail}>
-                {event.detail} · {event.actorEmail || 'local'} · {event.deviceId || 'device'} ·{' '}
+                {event.detail} · {event.entityId} · {event.actorEmail || 'local'} · {event.deviceId || 'device'} ·{' '}
                 {formatAuditDate(event.createdAt)}
               </Text>
             </View>
@@ -321,6 +421,51 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
     lineHeight: 18,
+  },
+  criticalAction: {
+    color: '#0f172a',
+    fontSize: 12,
+    fontWeight: '900',
+    textTransform: 'capitalize',
+  },
+  criticalBox: {
+    backgroundColor: '#f8fafc',
+    borderColor: '#dbe4ee',
+    borderRadius: 8,
+    borderWidth: 1,
+    gap: 8,
+    padding: 10,
+  },
+  criticalCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  criticalLine: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 9,
+    justifyContent: 'space-between',
+  },
+  criticalMeta: {
+    color: '#64748b',
+    fontSize: 10,
+    fontWeight: '800',
+    marginTop: 2,
+  },
+  criticalRiskHigh: {
+    color: '#b42318',
+    fontSize: 11,
+    fontWeight: '900',
+  },
+  criticalRiskNormal: {
+    color: '#0f766e',
+    fontSize: 11,
+    fontWeight: '900',
+  },
+  criticalTitle: {
+    color: '#0f172a',
+    fontSize: 12,
+    fontWeight: '900',
   },
   filters: {
     gap: 8,

@@ -13,12 +13,14 @@ import {
   PAYMENT_PROOF_BUCKET,
   encodePaymentProofObjectPath,
   getPaymentProofStoragePath,
+  isLocalPaymentProofUri,
   isRemotePaymentProofUrl,
 } from '../utils/paymentProof';
 
 export type PaymentProofImageInput = {
   customerPhone?: string | null;
   fileName?: string | null;
+  idempotencyKey?: string | null;
   mimeType?: string | null;
   orderId: string;
   uri: string;
@@ -27,6 +29,7 @@ export type PaymentProofImageInput = {
 export type QueuedPaymentProofUploadPayload = {
   customerPhone?: string | null;
   fileName?: string | null;
+  idempotencyKey?: string | null;
   localUri: string;
   mimeType?: string | null;
   orderId: string;
@@ -41,6 +44,11 @@ export type AttachCustomerPaymentProofInput = {
 };
 
 const getSafeOrderPath = (orderId: string) => orderId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80);
+
+const getSafeIdempotencyKey = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80);
+
+export const createPaymentProofUploadKey = (orderId: string) =>
+  `proof-${getSafeIdempotencyKey(orderId)}`;
 
 const getFileExtension = (fileName?: string | null, mimeType?: string | null) => {
   const fileExtension = fileName?.split('.').pop()?.trim().toLowerCase();
@@ -73,19 +81,37 @@ const getMimeType = (mimeType?: string | null) =>
     ? mimeType
     : 'image/jpeg';
 
+const createPaymentProofUploadBody = async (uri: string) => {
+  if (Platform.OS === 'web' && isLocalPaymentProofUri(uri)) {
+    const response = await globalThis.fetch(uri);
+
+    if (!response.ok) {
+      throw new Error('No se pudo leer el comprobante seleccionado.');
+    }
+
+    return response.blob();
+  }
+
+  return new File(uri);
+};
+
 type PaymentProofSignedUploadResponse = {
+  alreadyAttached?: boolean;
+  alreadyUploaded?: boolean;
   bucket: string;
   contentType?: string;
   expiresInSeconds: number;
+  idempotencyKey?: string;
   objectPath: string;
   path: string;
-  signedUrl: string;
-  token: string;
+  signedUrl?: string;
+  token?: string;
 };
 
 const createPaymentProofSignedUpload = async ({
   customerPhone,
   fileName,
+  idempotencyKey,
   mimeType,
   orderId,
 }: Omit<PaymentProofImageInput, 'uri'>) => {
@@ -108,6 +134,7 @@ const createPaymentProofSignedUpload = async ({
     },
     body: JSON.stringify({
       fileName,
+      idempotencyKey: idempotencyKey?.trim() || createPaymentProofUploadKey(orderId),
       mimeType: getMimeType(mimeType),
       orderId,
       phone: normalizedPhone,
@@ -121,6 +148,10 @@ const createPaymentProofSignedUpload = async ({
 
   return response.json() as Promise<PaymentProofSignedUploadResponse>;
 };
+
+const isDuplicateStorageObjectError = (status: number, detail: string) =>
+  (status === 400 || status === 409) &&
+  /already exists|resource already exists|duplicate|duplicado/i.test(detail);
 
 export const persistPaymentProofImageLocally = ({
   fileName,
@@ -158,6 +189,7 @@ export const persistPaymentProofImageLocally = ({
 export const uploadPaymentProofImage = async ({
   customerPhone,
   fileName,
+  idempotencyKey,
   mimeType,
   orderId,
   uri,
@@ -166,13 +198,24 @@ export const uploadPaymentProofImage = async ({
     return getPaymentProofStoragePath(uri) ?? uri;
   }
 
-  const file = new File(uri);
   const signedUpload = await createPaymentProofSignedUpload({
     customerPhone,
     fileName,
+    idempotencyKey: idempotencyKey?.trim() || createPaymentProofUploadKey(orderId),
     mimeType,
     orderId,
   });
+  const isIdempotentUpload = Boolean(signedUpload.idempotencyKey);
+
+  if (signedUpload.alreadyAttached || signedUpload.alreadyUploaded) {
+    return signedUpload.objectPath;
+  }
+
+  if (!signedUpload.signedUrl) {
+    throw new Error('No se pudo preparar la subida del comprobante.');
+  }
+
+  const uploadBody = await createPaymentProofUploadBody(uri);
   const signedUrl = signedUpload.signedUrl.startsWith('/')
     ? `${supabaseConfig.url}${signedUpload.signedUrl}`
     : signedUpload.signedUrl;
@@ -184,11 +227,16 @@ export const uploadPaymentProofImage = async ({
       'Content-Type': signedUpload.contentType ?? getMimeType(mimeType),
       'x-upsert': 'false',
     },
-    body: file,
+    body: uploadBody,
   });
 
   if (!uploadResponse.ok) {
     const detail = await uploadResponse.text();
+
+    if (isIdempotentUpload && isDuplicateStorageObjectError(uploadResponse.status, detail)) {
+      return signedUpload.objectPath;
+    }
+
     throw new Error(detail || 'No se pudo subir el comprobante.');
   }
 

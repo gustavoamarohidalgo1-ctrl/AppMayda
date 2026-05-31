@@ -216,9 +216,18 @@ test('recovery drill simulates restore impact and blocks corrupt backups', () =>
       products,
       stockMovements: [],
     },
+    minimumCriticalCounts: {
+      cash: 1,
+      customers: 1,
+      orders: 1,
+      payments: 1,
+      products: 1,
+      stock: 1,
+    },
   });
 
   assert.equal(report.canRestore, true);
+  assert.equal(report.criticalReadiness.every((line) => line.ready), true);
   assert.equal(report.datasets.find((dataset) => dataset.dataset === 'products')?.willCreate, 1);
   assert.equal(report.datasets.find((dataset) => dataset.dataset === 'products')?.willUpdate, 1);
 
@@ -231,4 +240,32 @@ test('recovery drill simulates restore impact and blocks corrupt backups', () =>
 
   assert.equal(corruptReport.canRestore, false);
   assert.match(corruptReport.errors.map((error) => error.message).join(' '), /Resumen inconsistente/);
+});
+
+test('recovery drill blocks staging-style restore when critical datasets are missing', () => {
+  const payload = createAdminBackupPayload({
+    auditEvents,
+    cashClosures: [],
+    categories,
+    customerProfiles: {},
+    orders: [],
+    products,
+    stockMovements: [],
+  });
+  const report = runAdminBackupRecoveryDrill({
+    backup: payload,
+    minimumCriticalCounts: {
+      cash: 1,
+      customers: 1,
+      orders: 1,
+      payments: 1,
+      products: 1,
+      stock: 1,
+    },
+  });
+
+  assert.equal(report.canRestore, false);
+  assert.equal(report.criticalReadiness.find((line) => line.dataset === 'products')?.ready, true);
+  assert.equal(report.criticalReadiness.find((line) => line.dataset === 'orders')?.ready, false);
+  assert.match(report.errors.map((error) => error.message).join(' '), /Dataset critico pedidos/);
 });

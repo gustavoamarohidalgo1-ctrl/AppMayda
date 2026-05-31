@@ -8,6 +8,7 @@ const packageJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'
   scripts?: Record<string, string>;
 };
 const stagingScript = fs.readFileSync(path.join(rootDir, 'scripts/check-staging-supabase.js'), 'utf8');
+const stagingBackupDrillScript = fs.readFileSync(path.join(rootDir, 'scripts/check-staging-backup-recovery.js'), 'utf8');
 const releaseChecklist = fs.readFileSync(path.join(rootDir, 'docs/release-checklist.md'), 'utf8');
 const envExample = fs.readFileSync(path.join(rootDir, '.env.example'), 'utf8');
 
@@ -36,4 +37,19 @@ test('staging Supabase check exercises real order, proof, RLS and stock flows', 
   assert.match(envExample, /SUPABASE_STAGING_ALERT_WEBHOOK_URL=/);
   assert.match(releaseChecklist, /npm run staging:supabase/);
   assert.match(releaseChecklist, /SUPABASE_STAGING_ALERT_WEBHOOK_URL/);
+});
+
+test('staging backup recovery drill validates critical restorable datasets', () => {
+  assert.equal(packageJson.scripts?.['staging:backup-drill'], 'node scripts/check-staging-backup-recovery.js');
+  assert.match(packageJson.scripts?.['staging:full'] ?? '', /staging:backup-drill/);
+  assert.match(stagingBackupDrillScript, /validateStagingBackupRecoveryEnv/);
+  assert.match(stagingBackupDrillScript, /products\?select=\*/);
+  assert.match(stagingBackupDrillScript, /orders\?select=\*,order_items/);
+  assert.match(stagingBackupDrillScript, /cash_closures\?select=\*/);
+  assert.match(stagingBackupDrillScript, /customer_profiles\?select=\*/);
+  assert.match(stagingBackupDrillScript, /stock_movements\?select=\*/);
+  assert.match(stagingBackupDrillScript, /pagos/);
+  assert.match(stagingBackupDrillScript, /staging-backup-drill-report\.json/);
+  assert.match(releaseChecklist, /npm run staging:backup-drill/);
+  assert.match(envExample, /staging:backup-drill/);
 });

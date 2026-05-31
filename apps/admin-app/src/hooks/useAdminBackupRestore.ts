@@ -30,7 +30,7 @@ import {
 import { deleteProductById, saveProductRecord, saveProducts } from '@appmayda/shared/catalog';
 
 import type { ProductDraft, StrongConfirmationRequest } from '../types/admin';
-import { buildStrongConfirmationPhrase } from '@appmayda/shared/admin';
+import { buildCriticalApprovalRequirement, buildStrongConfirmationPhrase } from '@appmayda/shared/admin';
 
 type RecordAdminAudit = (
   action: string,
@@ -271,6 +271,7 @@ export function useAdminBackupRestore({
       setBackupRecoveryDrill({
         canRestore: false,
         checkedAt: new Date().toISOString(),
+        criticalReadiness: [],
         datasets: [],
         errors: validation.errors.map((message) => ({ dataset: 'backup', message, severity: 'error' })),
         summary: validation.summary ?? {
@@ -406,15 +407,24 @@ export function useAdminBackupRestore({
 
     const payload = validation.payload;
     const preview = createCatalogRestorePreview(payload, products);
+    const approval = buildCriticalApprovalRequirement({
+      action: 'backup_restore',
+      targetLabel: `Catalogo: ${preview.restoredProducts} productos desde ${payload.createdAt}`,
+    });
 
     requestStrongConfirmation({
       action: 'restore_catalog',
+      approvalRequirement: approval,
       detail: `${preview.restoredProducts} productos desde ${payload.createdAt}`,
       entityId: 'catalog',
       entityType: 'product',
-      message: `Se reemplazara el catalogo actual. Se actualizaran ${preview.updatedProducts}, se crearan ${preview.createdProducts} y se quitaran ${preview.removedProducts} productos que no esten en el respaldo.`,
+      message: `${approval.message}\n\nSe reemplazara el catalogo actual. Se actualizaran ${preview.updatedProducts}, se crearan ${preview.createdProducts} y se quitaran ${preview.removedProducts} productos que no esten en el respaldo.`,
+      minimumReasonLength: approval.minimumReasonLength,
       onConfirm: () => restoreCatalogFromBackup(payload),
       phrase: buildStrongConfirmationPhrase('restore_catalog', `${preview.restoredProducts} PRODUCTOS`),
+      reasonLabel: 'Motivo de restauracion',
+      reasonRequired: approval.requiresReason,
+      requiresOwnerApproval: approval.requiresOwner,
       title: 'Restaurar catalogo',
     });
   };
@@ -432,15 +442,24 @@ export function useAdminBackupRestore({
     }
 
     const payload = validation.payload;
+    const approval = buildCriticalApprovalRequirement({
+      action: 'backup_restore',
+      targetLabel: `Respaldo completo: ${payload.summary.products} productos, ${payload.summary.orders} pedidos`,
+    });
 
     requestStrongConfirmation({
       action: 'restore_full_backup',
+      approvalRequirement: approval,
       detail: `${payload.summary.products} productos, ${payload.summary.orders} pedidos, ${payload.summary.cashClosures} cierres`,
       entityId: 'backup',
       entityType: 'report',
-      message: 'Se reemplazaran los datos locales del admin con el respaldo validado. La base remota no se sobrescribe desde esta accion.',
+      message: `${approval.message}\n\nSe reemplazaran los datos locales del admin con el respaldo validado. La base remota no se sobrescribe desde esta accion.`,
+      minimumReasonLength: approval.minimumReasonLength,
       onConfirm: () => restoreFullLocalBackup(payload),
       phrase: buildStrongConfirmationPhrase('restore_full_backup', `${payload.summary.products} PRODUCTOS`),
+      reasonLabel: 'Motivo de restauracion',
+      reasonRequired: approval.requiresReason,
+      requiresOwnerApproval: approval.requiresOwner,
       title: 'Restaurar respaldo completo',
     });
   };

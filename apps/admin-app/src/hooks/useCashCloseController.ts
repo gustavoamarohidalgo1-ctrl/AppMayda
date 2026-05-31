@@ -58,6 +58,7 @@ type UseCashCloseControllerParams = {
   paymentMethods: PaymentMethod[];
   setCashClosures: Dispatch<SetStateAction<CashClosure[]>>;
   setOperatingExpenses: Dispatch<SetStateAction<OperatingExpense[]>>;
+  storeId: string;
 };
 
 const createEmptyCashCountDraft = (paymentMethods: PaymentMethod[]) =>
@@ -88,6 +89,7 @@ export function useCashCloseController({
   paymentMethods,
   setCashClosures,
   setOperatingExpenses,
+  storeId,
 }: UseCashCloseControllerParams) {
   const [cashCountDraft, setCashCountDraft] = useState<Record<PaymentMethod, string>>(
     () => createEmptyCashCountDraft(paymentMethods),
@@ -100,11 +102,12 @@ export function useCashCloseController({
   const [isClosingCash, setIsClosingCash] = useState(false);
   const [isSavingExpense, setIsSavingExpense] = useState(false);
   const [isOpeningCashShift, setIsOpeningCashShift] = useState(false);
-  const activeCashShift = useMemo(() => getOpenCashShift(cashShifts), [cashShifts]);
   const businessDate = createBusinessDateKey();
+  const activeCashShift = useMemo(() => getOpenCashShift(cashShifts, businessDate, storeId), [businessDate, cashShifts, storeId]);
   const todayExpenses = useMemo(
-    () => filterOperatingExpensesByBusinessDate(operatingExpenses, businessDate),
-    [businessDate, operatingExpenses],
+    () => filterOperatingExpensesByBusinessDate(operatingExpenses, businessDate)
+      .filter((expense) => expense.storeId === storeId),
+    [businessDate, operatingExpenses, storeId],
   );
 
   useEffect(() => {
@@ -203,9 +206,10 @@ export function useCashCloseController({
         })),
         shiftId: activeCashShift?.id,
         expenses: todayExpenses,
-        snapshot: createCashClosureSnapshot(orders, new Date().toISOString(), todayExpenses),
+        snapshot: createCashClosureSnapshot(orders, new Date().toISOString(), todayExpenses, storeId),
+        storeId,
       }),
-    [activeCashShift, adminSession?.email, cashCloseNote, cashCountDraft, cashDifferenceReason, cashExpectedByMethod, orders, paymentMethods, todayExpenses],
+    [activeCashShift, adminSession?.email, cashCloseNote, cashCountDraft, cashDifferenceReason, cashExpectedByMethod, orders, paymentMethods, storeId, todayExpenses],
   );
 
   const updateExpenseDraft = <Field extends keyof OperatingExpenseDraft>(
@@ -241,6 +245,7 @@ export function useCashCloseController({
         note: expenseDraft.note,
         paidBy: adminSession?.email,
         paymentMethod: expenseDraft.paymentMethod,
+        storeId,
       });
       const nextExpenses = await saveOperatingExpense(expense);
 
@@ -251,6 +256,8 @@ export function useCashCloseController({
         'report',
         expense.id,
         `${operatingExpenseCategoryLabels[expense.category]} ${formatCurrency(expense.amount)}`,
+        'normal',
+        { storeId },
       );
     } catch (error) {
       Alert.alert('No se pudo guardar gasto', error instanceof Error ? error.message : 'Intenta nuevamente.');
@@ -280,6 +287,7 @@ export function useCashCloseController({
       const shift = createCashShift({
         openedBy: adminSession?.email ?? 'admin local',
         openingNote: cashShiftOpeningNote,
+        storeId,
       });
       const nextShifts = [shift, ...cashShifts].slice(0, 120);
 
@@ -291,6 +299,8 @@ export function useCashCloseController({
         'report',
         shift.id,
         `Turno abierto por ${shift.openedBy}`,
+        'normal',
+        { storeId },
       );
       Alert.alert('Turno abierto', `Turno ${shift.businessDate} iniciado.`);
     } catch (error) {
@@ -350,6 +360,7 @@ export function useCashCloseController({
           expense_total: closure.expenseTotal ?? 0,
           opened_by: closure.openedBy ?? null,
           shift_id: closure.shiftId ?? null,
+          storeId,
         },
       );
       Alert.alert('Caja cerrada', `Cierre ${closure.businessDate} guardado con diferencia ${formatCurrency(closure.difference)}.`);

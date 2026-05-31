@@ -1,60 +1,37 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const {
+  getEnvValue,
+  loadProjectEnv,
+  printValidationResult,
+  validateStagingSupabaseEnv,
+} = require('./env-validation');
 
 const rootDir = path.resolve(__dirname, '..');
-const envPath = path.join(rootDir, '.env');
-
-const parseEnvFile = (filePath) => {
-  if (!fs.existsSync(filePath)) {
-    return {};
-  }
-
-  return fs
-    .readFileSync(filePath, 'utf8')
-    .split(/\r?\n/)
-    .reduce((values, rawLine) => {
-      const line = rawLine.trim();
-
-      if (!line || line.startsWith('#')) {
-        return values;
-      }
-
-      const separatorIndex = line.indexOf('=');
-
-      if (separatorIndex === -1) {
-        return values;
-      }
-
-      const key = line.slice(0, separatorIndex).trim();
-      const value = line.slice(separatorIndex + 1).trim().replace(/^['"]|['"]$/g, '');
-
-      if (key) {
-        values[key] = value;
-      }
-
-      return values;
-    }, {});
-};
-
-const env = { ...parseEnvFile(envPath), ...process.env };
-const getEnv = (key) => String(env[key] ?? '').trim();
+const stagingConfirmationPhrase = 'I_AM_USING_STAGING';
+const stagingEnvKeys = [
+  'EXPO_PUBLIC_SUPABASE_URL',
+  'EXPO_PUBLIC_SUPABASE_ANON_KEY',
+  'SUPABASE_STAGING_ADMIN_EMAIL',
+  'SUPABASE_STAGING_ADMIN_PASSWORD',
+  'SUPABASE_STAGING_CONFIRM',
+  'SUPABASE_STAGING_RUN_RETENTION',
+  'SUPABASE_STAGING_ALERT_WEBHOOK_URL',
+];
+const { env } = loadProjectEnv(rootDir);
+const getEnv = (key) => getEnvValue(env, key);
 const supabaseUrl = getEnv('EXPO_PUBLIC_SUPABASE_URL').replace(/\/$/, '');
 const anonKey = getEnv('EXPO_PUBLIC_SUPABASE_ANON_KEY');
 const adminEmail = getEnv('SUPABASE_STAGING_ADMIN_EMAIL');
 const adminPassword = getEnv('SUPABASE_STAGING_ADMIN_PASSWORD');
-const stagingConfirm = getEnv('SUPABASE_STAGING_CONFIRM');
 const shouldRunRetention = getEnv('SUPABASE_STAGING_RUN_RETENTION').toLowerCase() === 'true';
 const stagingAlertWebhookUrl = getEnv('SUPABASE_STAGING_ALERT_WEBHOOK_URL') || getEnv('APPMAYDA_ALERT_WEBHOOK_URL');
 const stagingClientId = `staging-${Date.now().toString(36)}`;
-
-const failures = [];
-
-const requireEnv = (key, detail) => {
-  if (!getEnv(key)) {
-    failures.push(`${key}: ${detail}`);
-  }
-};
+const envValidation = validateStagingSupabaseEnv(env, {
+  confirmationPhrase: stagingConfirmationPhrase,
+  documentedKeys: stagingEnvKeys,
+});
 
 const notifyStagingFailure = async (error) => {
   if (!stagingAlertWebhookUrl || typeof fetch !== 'function') {
@@ -81,26 +58,10 @@ const notifyStagingFailure = async (error) => {
   }
 };
 
-requireEnv('EXPO_PUBLIC_SUPABASE_URL', 'apunta a tu proyecto Supabase staging.');
-requireEnv('EXPO_PUBLIC_SUPABASE_ANON_KEY', 'usa la anon key publica de staging.');
-requireEnv('SUPABASE_STAGING_ADMIN_EMAIL', 'correo admin owner autorizado en public.admin_users.');
-requireEnv('SUPABASE_STAGING_ADMIN_PASSWORD', 'password del usuario admin de staging.');
-
-if (stagingConfirm !== 'I_AM_USING_STAGING') {
-  failures.push('SUPABASE_STAGING_CONFIRM: define I_AM_USING_STAGING para confirmar que no estas apuntando a produccion.');
-}
-
-if (supabaseUrl && !/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(supabaseUrl)) {
-  failures.push('EXPO_PUBLIC_SUPABASE_URL: usa una URL HTTPS valida de Supabase staging.');
-}
-
-if (/tu-proyecto|example|placeholder|demo/i.test(supabaseUrl) || /tu_anon_key|example|placeholder|demo/i.test(anonKey)) {
-  failures.push('Staging usa valores de ejemplo. Completa credenciales reales.');
-}
-
-if (failures.length > 0) {
-  console.error('Supabase staging check failed before network calls:');
-  failures.forEach((failure) => console.error(`- ${failure}`));
+if (!printValidationResult({
+  failureTitle: 'Supabase staging check failed before network calls:',
+  result: envValidation,
+})) {
   process.exit(1);
 }
 
@@ -371,6 +332,7 @@ const main = async () => {
   const signedUpload = await functionsFetch('create-payment-proof-upload', {
     body: {
       fileName: 'staging-proof.png',
+      idempotencyKey: `proof-${safeOrderPath(orderId)}`,
       mimeType: 'image/png',
       orderId,
       phone: customerPhone,

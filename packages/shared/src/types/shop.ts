@@ -19,7 +19,12 @@ export type Product = {
   unit: string;
   tag?: string;
   active: boolean;
+  archivedAt?: string;
+  archivedBy?: string;
+  archiveReason?: string;
+  barcode?: string;
   cost?: number;
+  storeId?: string;
   updatedAt?: string;
 };
 

@@ -1,53 +1,57 @@
-import { StatusBar } from 'expo-status-bar';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   BarChart3,
   Clock3,
   CreditCard,
   Download,
   DollarSign,
-  LayoutDashboard,
   MessageCircle,
-  Package,
-  PackageCheck,
-  ReceiptText,
   ShoppingBag,
-  Store,
-  Tag,
   TrendingUp,
-  Users,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Linking,
   Pressable,
-  SafeAreaView,
   ScrollView,
   Text,
   View,
 } from 'react-native';
 
 import { AuditTrailPanel } from './components/AuditTrailPanel';
-import { AdminModuleHost } from './modules/AdminModuleHost';
 import { OrdersContainer, type OrdersContainerProps } from './containers/OrdersContainer';
 import { ProductsContainer, type ProductsContainerProps } from './containers/ProductsContainer';
+import {
+  ADMIN_LOGIN_LOCK_STORAGE_KEY,
+  ADMIN_REPORT_MARGIN_KEY,
+  DEFAULT_PROFIT_MARGIN,
+  emptyPurchaseDraft,
+  formatObservabilityTime,
+  paymentMethods,
+  recordAdminBoundaryError,
+  toBadgeTone,
+} from './adminAppSupport';
 import { BackupModule } from './modules/BackupModule';
 import { CustomersModule, type CustomersModuleProps } from './modules/CustomersModule';
 import { DashboardModule, type DashboardModuleProps } from './modules/DashboardModule';
+import { FinancialReconciliationModule, type FinancialReconciliationModuleProps } from './modules/FinancialReconciliationModule';
 import { LoginModule } from './modules/LoginModule';
+import { PosModule } from './modules/PosModule';
 import { PromotionsModule } from './modules/PromotionsModule';
 import { PurchasesModule, type PurchasesModuleProps } from './modules/PurchasesModule';
 import { ReportsModule, type ReportsModuleProps } from './modules/ReportsModule';
 import { TeamModule } from './modules/TeamModule';
 import { styles } from './styles/adminStyles';
-import { useAdminCatalog } from './hooks/useAdminCatalog';
 import { useAdminDashboard } from './hooks/useAdminDashboard';
 import { useAdminDataBootstrap } from './hooks/useAdminDataBootstrap';
 import { useAdminExports } from './hooks/useAdminExports';
+import { useAdminCustomersDomain } from './hooks/useAdminCustomersDomain';
+import { useAdminFinanceDomain } from './hooks/useAdminFinanceDomain';
 import { useAdminOrderMutations } from './hooks/useAdminOrderMutations';
-import { useAdminOrdersController } from './hooks/useAdminOrdersController';
+import { useAdminOrdersDomain } from './hooks/useAdminOrdersDomain';
 import { useAdminProductMutations } from './hooks/useAdminProductMutations';
+import { useAdminProductsDomain } from './hooks/useAdminProductsDomain';
+import { useAdminReportsDomain } from './hooks/useAdminReportsDomain';
 import {
   emptyCategoryDraft,
   emptyComboDraft,
@@ -56,6 +60,19 @@ import {
 import { useAdminBackupRestore } from './hooks/useAdminBackupRestore';
 import { useAdminSession } from './hooks/useAdminSession';
 import { useCashCloseController } from './hooks/useCashCloseController';
+import { useAdminActionBus } from './hooks/useAdminActionBus';
+import { useAdminApprovalInbox } from './hooks/useAdminApprovalInbox';
+import { useAdminOperationalHealth } from './hooks/useAdminOperationalHealth';
+import { formatStoreScopeLabel, useAdminStoreScope } from './hooks/useAdminStoreScope';
+import { useScopedAdminData } from './hooks/useScopedAdminData';
+import { useStrongConfirmationController } from './hooks/useStrongConfirmationController';
+import { AdminDataProvider, type AdminObservabilityState } from './shell/AdminDataProvider';
+import { AdminShell } from './shell/AdminShell';
+import { AdminSessionProvider } from './shell/AdminSessionProvider';
+import {
+  AdminDomainStoresProvider,
+  type AdminDomainStores,
+} from './stores/AdminDomainStores';
 import { LOCAL_ADMIN_PIN } from '@appmayda/shared/admin';
 import { BUSINESS_NAME } from '@appmayda/shared/admin';
 import {
@@ -64,7 +81,7 @@ import {
   saveProducts,
 } from '@appmayda/shared/catalog';
 import { useNetworkStatus } from '@appmayda/shared/admin';
-import type { Category, PaymentMethod, Product, RemoteProductSnapshot } from '@appmayda/shared/admin';
+import type { Category, Product, RemoteProductSnapshot } from '@appmayda/shared/admin';
 import { formatCurrency } from '@appmayda/shared/admin';
 import {
   recordAuditEvent,
@@ -72,8 +89,13 @@ import {
   type AuditEvent,
 } from '@appmayda/shared/admin';
 import {
+  AppErrorBoundary,
+  APPMAYDA_APP_VERSION,
+  appConfig,
+  createFeatureFlagReport,
   recordAppErrorEvent,
   type AppErrorEvent,
+  type FeatureFlagKey,
   type RecordAppErrorEventInput,
 } from '@appmayda/shared/admin';
 import {
@@ -98,9 +120,11 @@ import {
 } from '@appmayda/shared/admin';
 import {
   buildOrderClaimSummary,
+  buildPickPackDispatchReport,
   buildPreparationQualityReport,
   groupOrderClaimsByOrderId,
   type OrderClaim,
+  type PickPackDispatchReport,
   type OrderPreparationRecord,
   type PreparationQualityReport,
 } from '@appmayda/shared/admin';
@@ -126,57 +150,219 @@ import {
   markPurchaseEntryReceived,
   recordStockMovement,
   savePurchaseEntry,
+  saveInventoryLot,
   type PurchaseEntry,
 } from '@appmayda/shared/admin';
 import { type PromotionSettings } from '@appmayda/shared/catalog';
 import { type StoredAdminBackupRecord } from '@appmayda/shared/admin';
 import { type AdminBackupValidation } from '@appmayda/shared/admin';
 import {
-  canRoleAccessTab,
   roleLabels,
+  type AdminPermissionOverride,
+  type AdminPresence,
+  type AdminPresenceCenter,
+  type AdminRecordLock,
+  type AdminRemoteConfig,
   type AdminTab,
 } from '@appmayda/shared/admin';
 import {
-  buildAdminReportSnapshot,
-  buildAccountingMonthlyReport,
+  ALL_STORES_SCOPE_ID,
+  buildActionComplianceReport,
+  buildAdvancedInventoryReport,
+  buildAdvancedOrderQualityReport,
+  buildAdvancedPromotionReport,
+  buildAdminSecurityGovernanceReport,
+  buildCatalogQualityReport,
+  buildCampaignAttributionReport,
+  buildChannelCostCenterReport,
+  buildCompetitivePricingReport,
+  buildBusinessHealthScoreReport,
   buildCustomerBirthdayMessage,
   buildCustomerCampaignMessage,
-  buildCustomerCrmInsights,
-  buildCustomerCrmStats,
-  buildCustomerMarketingSummaries,
+  buildCriticalApprovalRequirement,
+  buildDemandForecastReport,
+  buildDailyEmergencyModeReport,
   buildCustomerReferralMessage,
-  buildWeeklyMarketingCalendar,
+  buildGoalsBonusesReport,
+  buildIntelligentPurchasingReport,
+  buildInventoryBatchExpiryReport,
+  buildInternalNotificationCenter,
+  buildAdminPresenceCenter,
+  buildAdminRemoteConfigSummary,
+  buildReportSnapshotHistory,
+  createInventoryLotFromPurchase,
+  createAdminPresence,
+  createAdminRecordLock,
+  defaultAdminRemoteConfig,
+  findActiveRecordLock,
+  getRecordLockWarning,
+  buildSmartPurchasePlan,
+  EXPECTED_SCHEMA_MIGRATION_VERSION,
   buildOperationalAlertHistory,
   buildOperationalHealthSummary,
   buildOperationalIncidentCenter,
   buildOperationalNotifications,
-  buildPaymentReconciliationReport,
-  createPrivacySafeAdminReportSnapshot,
+  buildOperationalAnomalyReport,
+  buildOperationalEventLedgerReport,
+  buildOperationsCommandCenter,
+  buildOperationalDecisionSimulationReport,
+  buildOperationalTasksReport,
+  buildOperationalSlaReport,
+  buildOptimalAssortmentReport,
+  buildDeceptiveProductsReport,
+  buildDangerousDiscountControlReport,
+  buildDecisionCashProjectionReport,
+  buildDependencyRiskReport,
+  buildDormantProductsReport,
+  buildHiddenLossCenterReport,
+  buildLikelyReorderCustomerReport,
+  buildOperationalComplianceMonitorReport,
+  buildOwnerWeeklySummaryReport,
+  buildProductMarginHistoryReport,
+  buildProfitableComboSuggestionReport,
+  buildPromotionResultControlReport,
+  buildProductTrafficLightReport,
+  buildRecurringClaimsReport,
+  buildRiskyOrderDetectorReport,
+  buildSensitiveChangeAuditReport,
+  buildSmartDayCloseReport,
+  buildSmartPricingControlReport,
+  buildSupplierEarlyWarningReport,
+  buildSupplierProductComparatorReport,
+  buildTeamActionRankingReport,
+  buildTomorrowAgendaReport,
+  buildTrappedCashMapReport,
+  buildVipCustomerPanelReport,
+  buildWeeklyCashPredictionReport,
+  buildOfflineFirstReport,
+  buildLossShrinkageReport,
+  buildOwnerDecisionBookReport,
+  buildMultiStoreOperationsReport,
+  buildStoreRiskMapReport,
+  buildPendingDecisionCenterReport,
+  buildProductCategoryProfitabilityReport,
+  buildPricingGuardReport,
+  buildPromotionExperimentReport,
+  buildProcureToPayReport,
+  buildPostMortemReport,
+  buildReturnsRefundsReport,
+  buildRoleOperationsReport,
+  buildSalesCatalogHealthReport,
+  buildOwnerReplenishmentReport,
+  buildProjectedCashFlowReport,
+  buildExecutiveDataWarehouseReport,
+  buildSunatComplianceReport,
+  buildSupplier360Report,
+  buildSupplierPayableReport,
+  buildStaffPlanningReport,
+  buildOrderSupport360Report,
+  buildSupportCenterReport,
+  buildOwnerDailyAssistantReport,
+  buildStockoutPredictionReport,
+  buildTodayActionCenterReport,
+  DEFAULT_STORE_ID,
   DEFAULT_PRIVACY_RETENTION_POLICY,
-  loadOperationalHealthRemoteSnapshot,
+  normalizeStoreId,
+  acquireAdminRecordLock,
+  createAndSaveReportSnapshot,
+  releaseAdminRecordLock,
+  upsertAdminPresence,
+  evaluatePromotionMarginGuard,
   runPrivacyRetentionCleanup as runPrivacyRetentionCleanupService,
-  sendExternalOperationalAlert,
-  saveOperationalAlertAcknowledgement,
-  type AdminReportSnapshot,
-  type OperationalAlertAcknowledgement,
+  type AdvancedPromotionReport,
+  type ActionComplianceReport,
+  type AdvancedInventoryReport,
+  type AdvancedOrderQualityReport,
+  type CatalogQualityReport,
+  type CampaignAttributionReport,
+  type ChannelCostCenterReport,
+  type CompetitivePricingReport,
+  type BusinessHealthScoreReport,
+  type DemandForecastReport,
+  type DailyEmergencyModeReport,
+  type ExecutiveBiReport,
+  type GoalsBonusesReport,
+  type IntelligentPurchasingReport,
+  type InventoryBatchExpiryReport,
+  type InternalNotificationCenter,
+  type AdminRemoteConfigSummary,
+  type AdminSecurityGovernanceReport,
   type OperationalAlertHistoryItem,
-  type SaveOperationalAlertAcknowledgementInput,
-  type OperationalHealthRemoteSnapshot,
+  type OperationalAnomalyReport,
+  type OperationalEventLedgerReport,
   type OperationalHealthSummary,
   type OperationalIncidentCenter,
+  type OfflineFirstReport,
+  type OperationalDecisionSimulationReport,
+  type DeceptiveProductsReport,
+  type DangerousDiscountControlReport,
+  type DecisionCashProjectionReport,
+  type DependencyRiskReport,
+  type DormantProductsReport,
+  type HiddenLossCenterReport,
+  type LikelyReorderCustomerReport,
   type OperationalNotification,
-  type PaymentReconciliationReport,
+  type OperationalComplianceMonitorReport,
+  type OperationalTasksReport,
+  type OperationalSlaReport,
+  type OptimalAssortmentReport,
+  type OperationsCommandCenter,
+  type LossShrinkageReport,
+  type OwnerDecisionBookReport,
+  type OwnerWeeklySummaryReport,
+  type ProductMarginHistoryReport,
+  type ProfitableComboSuggestionReport,
+  type PromotionResultControlReport,
+  type ProductTrafficLightReport,
+  type RecurringClaimsReport,
+  type RiskyOrderDetectorReport,
+  type SensitiveChangeAuditReport,
+  type SmartDayCloseReport,
+  type SmartPricingControlReport,
+  type SupplierEarlyWarningReport,
+  type SupplierProductComparatorReport,
+  type TeamActionRankingReport,
+  type TomorrowAgendaReport,
+  type TrappedCashMapReport,
+  type VipCustomerPanelReport,
+  type WeeklyCashPredictionReport,
+  type OwnerDailyAssistantReport,
+  type OwnerReplenishmentDecision,
+  type MultiStoreOperationsReport,
+  type PendingDecisionCenterReport,
+  type PostMortemReport,
+  type PricingGuardReport,
+  type ProductCategoryProfitabilityReport,
+  type ProjectedCashFlowReport,
+  type ProcureToPayReport,
   type PrivacyRetentionCleanupSummary,
+  type ReportSnapshot,
+  type ReportSnapshotHistory,
+  type PromotionExperimentReport,
+  type PromotionMarginGuardReport,
+  type ReturnsRefundsReport,
+  type RoleOperationsReport,
+  type SalesCatalogHealthReport,
+  type SmartPurchasePlan,
+  type OwnerReplenishmentReport,
+  type StaffPlanningReport,
+  type Supplier360Report,
+  type SunatComplianceReport,
+  type SupplierPayableReport,
+  type Support360Report,
+  type SupportCenterReport,
+  type StoreRiskMapReport,
+  type StockoutPredictionReport,
+  type TodayActionCenterReport,
 } from '@appmayda/shared/admin';
 import type { CustomerCrmTag } from '@appmayda/shared/admin';
-import { normalizeCustomerCrmText } from '@appmayda/shared/admin';
+import type { AppBadgeTone } from '@appmayda/shared/components/ui';
 import {
   buildStrongConfirmationPhrase,
   clearAdminLoginLock,
   createAdminSessionMetadata,
   getAdminInactivityStatus,
   getAdminLoginLockStatus,
-  isStrongConfirmationMatch,
   registerAdminLoginFailure,
   shouldRaiseAdminLoginAttemptAlert,
   type AdminLoginLockState,
@@ -187,7 +373,6 @@ import { removeStorage, writeJsonStorage } from '@appmayda/shared/sync';
 import {
   AdminField,
   AdminLoadingState,
-  AdminTabButton,
   EmptyAdminState,
   StrongConfirmationModal,
 } from './components/common/AdminCommon';
@@ -200,28 +385,12 @@ import type {
   ComboDraft,
   CustomerInsight,
   CustomerSegmentFilter,
-  OperationalAlert,
   ProductDraft,
   PurchaseDraft,
   RealtimeStatus,
-  StrongConfirmationRequest,
 } from './types/admin';
 
-const ADMIN_REPORT_MARGIN_KEY = '@appmayda/admin-report-margin';
-const ADMIN_LOGIN_LOCK_STORAGE_KEY = '@appmayda/admin-login-lock';
-const DEFAULT_PROFIT_MARGIN = 0.3;
-
-const paymentMethods: PaymentMethod[] = ['Efectivo', 'Yape', 'Plin'];
-const emptyPurchaseDraft: PurchaseDraft = {
-  expectedAt: '',
-  note: '',
-  productId: '',
-  quantity: '',
-  supplierName: '',
-  unitCost: '',
-};
-
-export default function AdminApp() {
+function AdminAppContent() {
   const { isOffline } = useNetworkStatus();
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
@@ -233,6 +402,7 @@ export default function AdminApp() {
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const [selectedStoreId, setSelectedStoreId] = useState(ALL_STORES_SCOPE_ID);
   const [adminCategories, setAdminCategories] = useState<Category[]>(fallbackCategories);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<AdminOrder[]>([]);
@@ -242,8 +412,13 @@ export default function AdminApp() {
   const [orderClaims, setOrderClaims] = useState<OrderClaim[]>([]);
   const [orderPreparations, setOrderPreparations] = useState<OrderPreparationRecord[]>([]);
   const [teamMembers, setTeamMembers] = useState<AdminTeamMember[]>([]);
+  const [adminPermissionOverrides, setAdminPermissionOverrides] = useState<AdminPermissionOverride[]>([]);
+  const [adminPresences, setAdminPresences] = useState<AdminPresence[]>([]);
+  const [adminRecordLocks, setAdminRecordLocks] = useState<AdminRecordLock[]>([]);
+  const [adminRemoteConfigs, setAdminRemoteConfigs] = useState<AdminRemoteConfig[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
   const [remoteProductSnapshots, setRemoteProductSnapshots] = useState<RemoteProductSnapshot[]>([]);
+  const [reportSnapshots, setReportSnapshots] = useState<ReportSnapshot[]>([]);
   const [isReconcilingInventory, setIsReconcilingInventory] = useState(false);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [appErrorEvents, setAppErrorEvents] = useState<AppErrorEvent[]>([]);
@@ -261,19 +436,14 @@ export default function AdminApp() {
   const [backupValidation, setBackupValidation] = useState<AdminBackupValidation | null>(null);
   const [customerSearchTerm, setCustomerSearchTerm] = useState('');
   const [customerSegmentFilter, setCustomerSegmentFilter] = useState<CustomerSegmentFilter>('all');
-  const [reportStartDate, setReportStartDate] = useState('');
-  const [reportEndDate, setReportEndDate] = useState('');
-  const [profitMargin, setProfitMargin] = useState(String(DEFAULT_PROFIT_MARGIN));
   const [productCsvDraft, setProductCsvDraft] = useState('');
   const [teamDraftEmail, setTeamDraftEmail] = useState('');
   const [teamDraftRole, setTeamDraftRole] = useState<AdminRole>('seller');
+  const [teamDraftStoreId, setTeamDraftStoreId] = useState(DEFAULT_STORE_ID);
   const [categoryDraft, setCategoryDraft] = useState<CategoryDraft>(emptyCategoryDraft);
   const [comboDraft, setComboDraft] = useState<ComboDraft>(emptyComboDraft);
   const [productDraft, setProductDraft] = useState<ProductDraft | null>(null);
-  const [reportSnapshot, setReportSnapshot] = useState<AdminReportSnapshot | null>(null);
-  const [reportGeneratedAt, setReportGeneratedAt] = useState('');
-  const [strongConfirmation, setStrongConfirmation] = useState<StrongConfirmationRequest | null>(null);
-  const [strongConfirmationInput, setStrongConfirmationInput] = useState('');
+  const [activeProductLock, setActiveProductLock] = useState<AdminRecordLock | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isRecoveringPassword, setIsRecoveringPassword] = useState(false);
@@ -282,16 +452,6 @@ export default function AdminApp() {
   const [privacyRetentionSummary, setPrivacyRetentionSummary] = useState<PrivacyRetentionCleanupSummary | null>(null);
   const [resolvingOutboxId, setResolvingOutboxId] = useState<string | null>(null);
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('disabled');
-  const [operationalHealthRemoteSnapshot, setOperationalHealthRemoteSnapshot] = useState<OperationalHealthRemoteSnapshot>({
-    operationalAlertAcknowledgements: [],
-    operationalAlertEvents: [],
-    operationalHealthRuns: [],
-    externalAlertDeliveries: [],
-    rpcRateLimitAlerts: [],
-    schemaMigrations: [],
-  });
-  const [isRefreshingOperationalHealth, setIsRefreshingOperationalHealth] = useState(false);
-  const [sendingExternalAlertId, setSendingExternalAlertId] = useState<string | null>(null);
   const {
     adminRole,
     canCreateProducts,
@@ -307,6 +467,7 @@ export default function AdminApp() {
     canManagePromotions,
     canManageTeam,
     canViewReports,
+    canAccessTab,
     localAdminEnabled,
     loginLockStatus,
     sessionExpiryStatus,
@@ -314,6 +475,7 @@ export default function AdminApp() {
   } = useAdminSession({
     adminSession,
     loginLockState,
+    permissionOverrides: adminPermissionOverrides,
     sessionClock,
   });
   const inactivityStatus = getAdminInactivityStatus(lastAdminActivityAt, sessionClock);
@@ -323,60 +485,247 @@ export default function AdminApp() {
       setLastAdminActivityAt(Date.now());
     }
   }, [isLoggedIn]);
-  const recordAdminAudit = async (
-    action: string,
-    entityType: AuditEntityType,
-    entityId: string,
-    detail: string,
-    riskLevel: AuditEvent['riskLevel'] = 'normal',
-    metadata: AuditEvent['metadata'] = {},
-  ) => {
-    try {
-      const event = await recordAuditEvent({
-        action,
-        actorEmail: adminSession?.email,
-        detail,
-        deviceId: adminDeviceId || undefined,
-        entityId,
-        entityType,
-        metadata: {
-          mode: adminSession?.mode ?? 'unknown',
-          role: adminRole,
-          ...metadata,
-        },
-        riskLevel,
-        sessionId: adminSession?.sessionId,
-      });
+  const {
+    canUseGlobalStoreScope,
+    effectiveStoreId,
+    isGlobalStoreScope,
+    selectedStoreLabel,
+    storeOptions,
+  } = useAdminStoreScope({
+    adminRole,
+    cashClosures,
+    operatingExpenses,
+    orders,
+    products,
+    purchaseEntries,
+    selectedStoreId,
+    sessionStoreId: adminSession?.storeId,
+    setSelectedStoreId,
+    stockMovements,
+    teamMembers,
+  });
+  const activeAdminRemoteConfig = useMemo<AdminRemoteConfig>(
+    () =>
+      adminRemoteConfigs.find((config) => normalizeStoreId(config.storeId) === normalizeStoreId(effectiveStoreId)) ??
+      adminRemoteConfigs.find((config) => normalizeStoreId(config.storeId) === DEFAULT_STORE_ID) ??
+      defaultAdminRemoteConfig(effectiveStoreId),
+    [adminRemoteConfigs, effectiveStoreId],
+  );
 
-      setAuditEvents((current) => [event, ...current].slice(0, 80));
-    } catch {
-      // Audit should never block the operational action the admin already completed.
-    }
-  };
-  const recordAdminError = async (
-    error: unknown,
-    context: Omit<RecordAppErrorEventInput, 'appSurface' | 'error'>,
-  ) => {
-    try {
-      const event = await recordAppErrorEvent({
-        ...context,
-        actorEmail: adminSession?.email,
-        appSurface: 'admin',
-        deviceId: adminDeviceId || undefined,
-        error,
-        metadata: {
-          role: adminRole,
-          sessionMode: adminSession?.mode ?? 'unknown',
-          ...(context.metadata ?? {}),
-        },
-        sessionId: adminSession?.sessionId,
-      });
+  useEffect(() => {
+    const assignableStoreIds = new Set(
+      storeOptions
+        .filter((store) => store.id !== ALL_STORES_SCOPE_ID)
+        .map((store) => normalizeStoreId(store.id)),
+    );
 
-      setAppErrorEvents((current) => [event, ...current].slice(0, 120));
-    } catch {
-      // Error monitoring should not block the admin flow.
+    if (!assignableStoreIds.has(normalizeStoreId(teamDraftStoreId))) {
+      setTeamDraftStoreId(effectiveStoreId);
     }
-  };
+  }, [effectiveStoreId, storeOptions, teamDraftStoreId]);
+
+  const {
+    visibleAuditEvents,
+    visibleCashClosures,
+    visibleOperatingExpenses,
+    visibleOrderClaims,
+    visibleOrderCourierHistory,
+    visibleOrderPaymentHistory,
+    visibleOrderPreparations,
+    visibleOrders,
+    visibleOrderStatusHistory,
+    visibleProducts,
+    visiblePurchaseEntries,
+    visibleRemoteProductSnapshots,
+    visibleStockMovements,
+    visibleTeamMembers,
+  } = useScopedAdminData({
+    auditEvents,
+    cashClosures,
+    effectiveStoreId,
+    isGlobalStoreScope,
+    operatingExpenses,
+    orderClaims,
+    orderCourierHistory,
+    orderPaymentHistory,
+    orderPreparations,
+    orders,
+    orderStatusHistory,
+    products,
+    purchaseEntries,
+    remoteProductSnapshots,
+    stockMovements,
+    teamMembers,
+  });
+  useEffect(() => {
+    if (!isLoggedIn || !adminSession?.email) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    const publishPresence = async () => {
+      const presence = createAdminPresence({
+        activeTab,
+        adminEmail: adminSession.email,
+        adminName: adminSession.email,
+        deviceId: adminDeviceId || undefined,
+        lastSeenAt: new Date().toISOString(),
+        role: adminRole,
+        sessionId: adminSession.sessionId,
+        status: inactivityStatus.isLocked ? 'idle' : 'active',
+        storeId: effectiveStoreId,
+      });
+      const nextPresences = await upsertAdminPresence(presence);
+
+      if (!cancelled) {
+        setAdminPresences(nextPresences);
+      }
+    };
+
+    publishPresence().catch(() => undefined);
+    const timer = setInterval(() => {
+      publishPresence().catch(() => undefined);
+    }, 30000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [
+    activeTab,
+    adminDeviceId,
+    adminRole,
+    adminSession?.email,
+    adminSession?.sessionId,
+    effectiveStoreId,
+    inactivityStatus.isLocked,
+    isLoggedIn,
+  ]);
+  const {
+    generateReportSnapshot,
+    generateReportSnapshotAsync,
+    isGeneratingReport,
+    profitMargin,
+    reportEndDate,
+    reportGeneratedAt,
+    reportMarginValue,
+    reportSnapshot,
+    reportSnapshotSource,
+    reportStartDate,
+    setProfitMargin,
+    setReportEndDate,
+    setReportStartDate,
+    updateProfitMargin,
+  } = useAdminReportsDomain({
+    defaultProfitMargin: DEFAULT_PROFIT_MARGIN,
+    marginStorageKey: ADMIN_REPORT_MARGIN_KEY,
+    now: sessionClock,
+    operatingExpenses: visibleOperatingExpenses,
+    orders: visibleOrders,
+    products: visibleProducts,
+    purchases: visiblePurchaseEntries,
+  });
+  const recordAdminAudit = useCallback(
+    async (
+      action: string,
+      entityType: AuditEntityType,
+      entityId: string,
+      detail: string,
+      riskLevel: AuditEvent['riskLevel'] = 'normal',
+      metadata: AuditEvent['metadata'] = {},
+    ) => {
+      try {
+        const event = await recordAuditEvent({
+          action,
+          actorEmail: adminSession?.email,
+          detail,
+          deviceId: adminDeviceId || undefined,
+          entityId,
+          entityType,
+          metadata: {
+            isGlobalStoreScope,
+            mode: adminSession?.mode ?? 'unknown',
+            role: adminRole,
+            storeId: effectiveStoreId,
+            storeScope: selectedStoreId,
+            ...metadata,
+          },
+          riskLevel,
+          sessionId: adminSession?.sessionId,
+        });
+
+        setAuditEvents((current) => [event, ...current].slice(0, 80));
+      } catch {
+        // Audit should never block the operational action the admin already completed.
+      }
+    },
+    [
+      adminDeviceId,
+      adminRole,
+      adminSession?.email,
+      adminSession?.mode,
+      adminSession?.sessionId,
+      effectiveStoreId,
+      isGlobalStoreScope,
+      selectedStoreId,
+    ],
+  );
+  const recordAdminError = useCallback(
+    async (
+      error: unknown,
+      context: Omit<RecordAppErrorEventInput, 'appSurface' | 'error'>,
+    ) => {
+      try {
+        const event = await recordAppErrorEvent({
+          ...context,
+          actorEmail: adminSession?.email,
+          appSurface: 'admin',
+          deviceId: adminDeviceId || undefined,
+          error,
+          metadata: {
+            role: adminRole,
+            sessionMode: adminSession?.mode ?? 'unknown',
+            storeId: effectiveStoreId,
+            storeScope: selectedStoreId,
+            ...(context.metadata ?? {}),
+          },
+          sessionId: adminSession?.sessionId,
+        });
+
+        setAppErrorEvents((current) => [event, ...current].slice(0, 120));
+      } catch {
+        // Error monitoring should not block the admin flow.
+      }
+    },
+    [adminDeviceId, adminRole, adminSession?.email, adminSession?.mode, adminSession?.sessionId, effectiveStoreId, selectedStoreId],
+  );
+  const {
+    approvalRequests,
+    recordApprovalRequest,
+    refreshApprovalRequests,
+    resolveApprovalRequest,
+  } = useAdminApprovalInbox({
+    currentAdminEmail: adminSession?.email,
+    onRecordAudit: recordAdminAudit,
+  });
+  const {
+    closeStrongConfirmation,
+    confirmStrongAction,
+    requestStrongConfirmation,
+    setStrongConfirmationInput,
+    setStrongConfirmationReason,
+    strongConfirmation,
+    strongConfirmationInput,
+    strongConfirmationReason,
+  } = useStrongConfirmationController({
+    activeTab,
+    adminEmail: adminSession?.email,
+    adminRole,
+    isRemoteAvailable: !isOffline && adminSession?.mode === 'supabase',
+    recordApprovalRequest,
+    recordAdminAudit,
+    recordAdminError,
+  });
   const {
     categoryCounts,
     criticalStockProducts,
@@ -400,13 +749,17 @@ export default function AdminApp() {
     setSelectedProductIds,
     stockRiskProducts,
     topProducts,
-  } = useAdminCatalog({
+  } = useAdminProductsDomain({
     categories: adminCategories,
+    enabled: activeTab === 'products',
     outboxEntries,
-    products,
-    remoteProductSnapshots,
-    stockMovements,
+    products: visibleProducts,
+    remoteProductSnapshots: visibleRemoteProductSnapshots,
+    stockMovements: visibleStockMovements,
   });
+  useEffect(() => {
+    setSelectedProductIds([]);
+  }, [selectedStoreId, setSelectedProductIds]);
   const {
     cashOrders,
     courierFilter,
@@ -434,20 +787,60 @@ export default function AdminApp() {
     setPaymentFilter,
     sortedOrders,
     statusCounts,
-  } = useAdminOrdersController({
-    auditEvents,
-    orderCourierHistory,
-    orderPaymentHistory,
-    orders,
-    orderStatusHistory,
+  } = useAdminOrdersDomain({
+    auditEvents: visibleAuditEvents,
+    enabled: activeTab === 'orders',
+    orderCourierHistory: visibleOrderCourierHistory,
+    orderPaymentHistory: visibleOrderPaymentHistory,
+    orders: visibleOrders,
+    orderStatusHistory: visibleOrderStatusHistory,
     sessionClock,
-    stockMovements,
+    stockMovements: visibleStockMovements,
   });
-  const groupedOrderClaimsByOrderId = useMemo(() => groupOrderClaimsByOrderId(orderClaims), [orderClaims]);
-  const orderClaimSummary = useMemo(() => buildOrderClaimSummary(orderClaims), [orderClaims]);
+  const groupedOrderClaimsByOrderId = useMemo(() => groupOrderClaimsByOrderId(visibleOrderClaims), [visibleOrderClaims]);
+  const orderClaimSummary = useMemo(() => buildOrderClaimSummary(visibleOrderClaims), [visibleOrderClaims]);
+  const supportCenterReport = useMemo<SupportCenterReport>(
+    () =>
+      buildSupportCenterReport({
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+        teamMembers: visibleTeamMembers,
+      }),
+    [sessionClock, visibleOrderClaims, visibleOrders, visibleTeamMembers],
+  );
+  const support360Report = useMemo<Support360Report>(
+    () =>
+      buildOrderSupport360Report({
+        appErrorEvents,
+        auditEvents: visibleAuditEvents,
+        cashClosures: visibleCashClosures,
+        claims: visibleOrderClaims,
+        customerProfiles,
+        now: sessionClock,
+        orders: visibleOrders,
+        outboxEntries,
+        query: orderSearchTerm,
+        stockMovements: visibleStockMovements,
+        syncEvents,
+      }),
+    [
+      appErrorEvents,
+      customerProfiles,
+      orderSearchTerm,
+      outboxEntries,
+      sessionClock,
+      syncEvents,
+      visibleAuditEvents,
+      visibleCashClosures,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleStockMovements,
+    ],
+  );
   const orderPreparationByOrderId = useMemo(
     () =>
-      orderPreparations.reduce<Record<string, OrderPreparationRecord>>((preparationsByOrder, preparation) => {
+      visibleOrderPreparations.reduce<Record<string, OrderPreparationRecord>>((preparationsByOrder, preparation) => {
         const currentPreparation = preparationsByOrder[preparation.orderId];
 
         if (!currentPreparation || Date.parse(preparation.updatedAt) > Date.parse(currentPreparation.updatedAt)) {
@@ -456,16 +849,47 @@ export default function AdminApp() {
 
         return preparationsByOrder;
       }, {}),
-    [orderPreparations],
+    [visibleOrderPreparations],
   );
   const preparationQualityReport = useMemo<PreparationQualityReport>(
     () =>
       buildPreparationQualityReport({
-        claims: orderClaims,
-        orders,
-        preparations: orderPreparations,
+        claims: visibleOrderClaims,
+        orders: visibleOrders,
+        preparations: visibleOrderPreparations,
       }),
-    [orderClaims, orderPreparations, orders],
+    [visibleOrderClaims, visibleOrderPreparations, visibleOrders],
+  );
+  const pickPackDispatchReport = useMemo<PickPackDispatchReport>(
+    () =>
+      buildPickPackDispatchReport({
+        claims: visibleOrderClaims,
+        courierHistory: visibleOrderCourierHistory,
+        now: sessionClock,
+        orders: visibleOrders,
+        preparations: visibleOrderPreparations,
+        statusHistory: visibleOrderStatusHistory,
+      }),
+    [
+      sessionClock,
+      visibleOrderClaims,
+      visibleOrderCourierHistory,
+      visibleOrderPreparations,
+      visibleOrders,
+      visibleOrderStatusHistory,
+    ],
+  );
+  const roleOperationsReport = useMemo<RoleOperationsReport>(
+    () =>
+      buildRoleOperationsReport({
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+        outboxEntries,
+        preparations: visibleOrderPreparations,
+        teamMembers: visibleTeamMembers,
+      }),
+    [outboxEntries, sessionClock, visibleOrderClaims, visibleOrderPreparations, visibleOrders, visibleTeamMembers],
   );
   const {
     handleOutboxConflictResolution,
@@ -474,6 +898,8 @@ export default function AdminApp() {
     retryQueuedOrdersNow,
   } = useAdminDataBootstrap({
     activeTab,
+    adminEmail: adminSession?.email,
+    adminPermissionOverrides,
     adminRole,
     isLoggedIn,
     isOffline,
@@ -485,6 +911,10 @@ export default function AdminApp() {
     setActiveTab,
     setAdminCategories,
     setAdminDeviceId,
+    setAdminPermissionOverrides,
+    setAdminPresences,
+    setAdminRecordLocks,
+    setAdminRemoteConfigs,
     setAdminSession,
     setAppErrorEvents,
     setAuditEvents,
@@ -510,63 +940,402 @@ export default function AdminApp() {
     setPurchaseEntries,
     setRealtimeStatus,
     setRemoteProductSnapshots,
+    setReportSnapshots,
     setResolvingOutboxId,
     setSessionClock,
     setStockMovements,
     setSyncEvents,
     setTeamMembers,
+    onApprovalsChanged: refreshApprovalRequests,
     useSupabaseAuth,
   });
 
-  const refreshOperationalHealth = useCallback(async () => {
-    setIsRefreshingOperationalHealth(true);
+  const {
+    isRefreshing: isRefreshingOperationalHealth,
+    refresh: refreshOperationalHealth,
+    remoteSnapshot: operationalHealthRemoteSnapshot,
+    saveAlertStatus: saveOperationalAlertStatus,
+    sendExternalNotification: sendNotificationExternal,
+    sendingExternalAlertId,
+  } = useAdminOperationalHealth({
+    activeScreen: activeTab,
+    adminSession,
+    isLoggedIn,
+    onRecordAudit: recordAdminAudit,
+    onRecordError: recordAdminError,
+  });
 
-    try {
-      const snapshot = await loadOperationalHealthRemoteSnapshot();
-      setOperationalHealthRemoteSnapshot(snapshot);
-    } catch (error) {
-      await recordAdminError(error, {
-        action: 'operational_health_refresh_failed',
-        entityId: 'operational-health',
-        entityType: 'report',
-        screen: activeTab,
-        severity: 'warning',
-      });
-    } finally {
-      setIsRefreshingOperationalHealth(false);
-    }
-  }, [activeTab]);
-
-  useEffect(() => {
-    if (!isLoggedIn) {
-      return;
-    }
-
-    refreshOperationalHealth().catch(() => undefined);
-  }, [isLoggedIn, refreshOperationalHealth]);
-
-  useEffect(() => {
-    setReportSnapshot(null);
-    setReportGeneratedAt('');
-  }, [operatingExpenses, orders, products, profitMargin, purchaseEntries, reportEndDate, reportStartDate]);
-
-  const reportMarginValue = useMemo(() => {
-    const parsedMargin = Number(profitMargin);
-    return Number.isNaN(parsedMargin) || parsedMargin < 0 ? DEFAULT_PROFIT_MARGIN : parsedMargin;
-  }, [profitMargin]);
-
-  const accountingMonthlyReport = useMemo(
+  const {
+    accountingMonthlyReport,
+    advancedFinancialReconciliationReport,
+    digitalPaymentLedgerReport,
+    paymentReconciliationReport,
+    unifiedAccountingLedgerReport,
+  } = useAdminFinanceDomain({
+    cashClosures: visibleCashClosures,
+    fallbackMargin: reportMarginValue,
+    now: sessionClock,
+    operatingExpenses: visibleOperatingExpenses,
+    orderPaymentHistory: visibleOrderPaymentHistory,
+    orders: visibleOrders,
+    products: visibleProducts,
+    purchases: visiblePurchaseEntries,
+    stockMovements: visibleStockMovements,
+  });
+  const executiveBiReport = useMemo<ExecutiveBiReport>(
     () =>
-      buildAccountingMonthlyReport({
-        expenses: operatingExpenses,
+      buildExecutiveDataWarehouseReport({
         fallbackMargin: reportMarginValue,
-        monthDate: sessionClock,
-        orders,
-        products,
-        purchases: purchaseEntries,
+        now: sessionClock,
+        operatingExpenses: visibleOperatingExpenses,
+        orders: visibleOrders,
+        products: visibleProducts,
       }),
-    [operatingExpenses, orders, products, purchaseEntries, reportMarginValue, sessionClock],
+    [reportMarginValue, sessionClock, visibleOperatingExpenses, visibleOrders, visibleProducts],
   );
+  const sunatComplianceReport = useMemo<SunatComplianceReport>(
+    () =>
+      buildSunatComplianceReport({
+        monthDate: sessionClock,
+        now: sessionClock,
+        orders: visibleOrders,
+      }),
+    [sessionClock, visibleOrders],
+  );
+  const advancedInventoryReport = useMemo<AdvancedInventoryReport>(
+    () =>
+      buildAdvancedInventoryReport({
+        now: sessionClock,
+        orders: visibleOrders,
+        products: visibleProducts,
+        purchases: visiblePurchaseEntries,
+        stockMovements: visibleStockMovements,
+      }),
+    [sessionClock, visibleOrders, visibleProducts, visiblePurchaseEntries, visibleStockMovements],
+  );
+  const stockoutPredictionReport = useMemo<StockoutPredictionReport>(
+    () => buildStockoutPredictionReport({ advancedInventoryReport, now: sessionClock }),
+    [advancedInventoryReport, sessionClock],
+  );
+  const inventoryBatchExpiryReport = useMemo<InventoryBatchExpiryReport>(
+    () =>
+      buildInventoryBatchExpiryReport({
+        now: sessionClock,
+        orders: visibleOrders,
+        products: visibleProducts,
+        purchases: visiblePurchaseEntries,
+        stockMovements: visibleStockMovements,
+      }),
+    [sessionClock, visibleOrders, visibleProducts, visiblePurchaseEntries, visibleStockMovements],
+  );
+  const smartPurchasePlan = useMemo<SmartPurchasePlan>(
+    () =>
+      buildSmartPurchasePlan({
+        fallbackMargin: reportMarginValue,
+        now: sessionClock,
+        orders: visibleOrders,
+        products: visibleProducts,
+        purchases: visiblePurchaseEntries,
+      }),
+    [reportMarginValue, sessionClock, visibleOrders, visibleProducts, visiblePurchaseEntries],
+  );
+  const demandForecastReport = useMemo<DemandForecastReport>(
+    () =>
+      buildDemandForecastReport({
+        now: sessionClock,
+        orders: visibleOrders,
+        products: visibleProducts,
+        promotions,
+        weather: 'normal',
+      }),
+    [promotions, sessionClock, visibleOrders, visibleProducts],
+  );
+  const staffPlanningReport = useMemo<StaffPlanningReport>(
+    () =>
+      buildStaffPlanningReport({
+        demandForecastReport,
+        now: sessionClock,
+        orders: visibleOrders,
+      }),
+    [demandForecastReport, sessionClock, visibleOrders],
+  );
+  const supplierPayableReport = useMemo<SupplierPayableReport>(
+    () => buildSupplierPayableReport(visiblePurchaseEntries, { now: sessionClock }),
+    [sessionClock, visiblePurchaseEntries],
+  );
+  const procureToPayReport = useMemo<ProcureToPayReport>(
+    () => buildProcureToPayReport(visiblePurchaseEntries),
+    [visiblePurchaseEntries],
+  );
+  const supplier360Report = useMemo<Supplier360Report>(
+    () => buildSupplier360Report(visiblePurchaseEntries),
+    [visiblePurchaseEntries],
+  );
+  const intelligentPurchasingReport = useMemo<IntelligentPurchasingReport>(
+    () =>
+      buildIntelligentPurchasingReport({
+        advancedInventoryReport,
+        demandForecastReport,
+        fallbackMargin: reportMarginValue,
+        now: sessionClock,
+        products: visibleProducts,
+        supplier360Report,
+        supplierPayableReport,
+      }),
+    [
+      advancedInventoryReport,
+      demandForecastReport,
+      reportMarginValue,
+      sessionClock,
+      supplier360Report,
+      supplierPayableReport,
+      visibleProducts,
+    ],
+  );
+  const ownerReplenishmentReport = useMemo<OwnerReplenishmentReport>(
+    () =>
+      buildOwnerReplenishmentReport({
+        advancedInventoryReport,
+        fallbackMargin: reportMarginValue,
+        intelligentPurchasingReport,
+        now: sessionClock,
+        products: visibleProducts,
+        purchases: visiblePurchaseEntries,
+        supplier360Report,
+        supplierPayableReport,
+      }),
+    [
+      advancedInventoryReport,
+      intelligentPurchasingReport,
+      reportMarginValue,
+      sessionClock,
+      supplier360Report,
+      supplierPayableReport,
+      visibleProducts,
+      visiblePurchaseEntries,
+    ],
+  );
+  const pricingGuardReport = useMemo<PricingGuardReport>(
+    () => buildPricingGuardReport(visibleProducts, { minMarginRate: reportMarginValue, purchases: visiblePurchaseEntries }),
+    [reportMarginValue, visibleProducts, visiblePurchaseEntries],
+  );
+  const competitivePricingReport = useMemo<CompetitivePricingReport>(
+    () =>
+      buildCompetitivePricingReport({
+        minMarginRate: reportMarginValue,
+        now: sessionClock,
+        orders: visibleOrders,
+        products: visibleProducts,
+      }),
+    [reportMarginValue, sessionClock, visibleOrders, visibleProducts],
+  );
+  const catalogQualityReport = useMemo<CatalogQualityReport>(
+    () =>
+      buildCatalogQualityReport({
+        categories: adminCategories,
+        orders: visibleOrders,
+        products: visibleProducts,
+        purchases: visiblePurchaseEntries,
+      }),
+    [adminCategories, visibleOrders, visibleProducts, visiblePurchaseEntries],
+  );
+  const salesCatalogHealthReport = useMemo<SalesCatalogHealthReport>(
+    () =>
+      buildSalesCatalogHealthReport({
+        catalogQualityReport,
+        categories: adminCategories,
+        now: sessionClock,
+        orders: visibleOrders,
+        pricingGuardReport,
+        products: visibleProducts,
+        promotions,
+      }),
+    [adminCategories, catalogQualityReport, pricingGuardReport, promotions, sessionClock, visibleOrders, visibleProducts],
+  );
+  const productCategoryProfitabilityReport = useMemo<ProductCategoryProfitabilityReport>(
+    () =>
+      buildProductCategoryProfitabilityReport({
+        categories: adminCategories,
+        claims: visibleOrderClaims,
+        fallbackMargin: reportMarginValue,
+        now: sessionClock,
+        orders: visibleOrders,
+        products: visibleProducts,
+        promotions,
+        purchases: visiblePurchaseEntries,
+        stockMovements: visibleStockMovements,
+      }),
+    [
+      adminCategories,
+      promotions,
+      reportMarginValue,
+      sessionClock,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleProducts,
+      visiblePurchaseEntries,
+      visibleStockMovements,
+    ],
+  );
+  const optimalAssortmentReport = useMemo<OptimalAssortmentReport>(
+    () =>
+      buildOptimalAssortmentReport({
+        advancedInventoryReport,
+        categories: adminCategories,
+        demandForecastReport,
+        now: sessionClock,
+        productCategoryProfitabilityReport,
+        products: visibleProducts,
+        salesCatalogHealthReport,
+        supplier360Report,
+      }),
+    [
+      adminCategories,
+      advancedInventoryReport,
+      demandForecastReport,
+      productCategoryProfitabilityReport,
+      salesCatalogHealthReport,
+      sessionClock,
+      supplier360Report,
+      visibleProducts,
+    ],
+  );
+  const productTrafficLightReport = useMemo<ProductTrafficLightReport>(
+    () =>
+      buildProductTrafficLightReport({
+        inventoryBatchExpiryReport,
+        productCategoryProfitabilityReport,
+        products: visibleProducts,
+        pricingGuardReport,
+        salesCatalogHealthReport,
+        stockoutPredictionReport,
+      }),
+    [
+      inventoryBatchExpiryReport,
+      pricingGuardReport,
+      productCategoryProfitabilityReport,
+      salesCatalogHealthReport,
+      stockoutPredictionReport,
+      visibleProducts,
+    ],
+  );
+  const trappedCashMapReport = useMemo<TrappedCashMapReport>(
+    () =>
+      buildTrappedCashMapReport({
+        inventoryBatchExpiryReport,
+        productCategoryProfitabilityReport,
+        pricingGuardReport,
+        salesCatalogHealthReport,
+        supplier360Report,
+      }),
+    [
+      inventoryBatchExpiryReport,
+      pricingGuardReport,
+      productCategoryProfitabilityReport,
+      salesCatalogHealthReport,
+      supplier360Report,
+    ],
+  );
+  const deceptiveProductsReport = useMemo<DeceptiveProductsReport>(
+    () =>
+      buildDeceptiveProductsReport({
+        inventoryBatchExpiryReport,
+        productCategoryProfitabilityReport,
+      }),
+    [inventoryBatchExpiryReport, productCategoryProfitabilityReport],
+  );
+  const supplierEarlyWarningReport = useMemo<SupplierEarlyWarningReport>(
+    () =>
+      buildSupplierEarlyWarningReport({
+        inventoryBatchExpiryReport,
+        supplier360Report,
+        supplierPayableReport,
+      }),
+    [inventoryBatchExpiryReport, supplier360Report, supplierPayableReport],
+  );
+  const smartPricingControlReport = useMemo<SmartPricingControlReport>(
+    () =>
+      buildSmartPricingControlReport({
+        now: sessionClock,
+        pricingGuardReport,
+        productCategoryProfitabilityReport,
+      }),
+    [pricingGuardReport, productCategoryProfitabilityReport, sessionClock],
+  );
+  const productMarginHistoryReport = useMemo<ProductMarginHistoryReport>(
+    () =>
+      buildProductMarginHistoryReport({
+        now: sessionClock,
+        productCategoryProfitabilityReport,
+        products: visibleProducts,
+        purchases: visiblePurchaseEntries,
+      }),
+    [productCategoryProfitabilityReport, sessionClock, visibleProducts, visiblePurchaseEntries],
+  );
+  const profitableComboSuggestionReport = useMemo<ProfitableComboSuggestionReport>(
+    () =>
+      buildProfitableComboSuggestionReport({
+        inventoryBatchExpiryReport,
+        now: sessionClock,
+        productCategoryProfitabilityReport,
+        products: visibleProducts,
+      }),
+    [inventoryBatchExpiryReport, productCategoryProfitabilityReport, sessionClock, visibleProducts],
+  );
+  const supplierProductComparatorReport = useMemo<SupplierProductComparatorReport>(
+    () =>
+      buildSupplierProductComparatorReport({
+        now: sessionClock,
+        purchases: visiblePurchaseEntries,
+        supplier360Report,
+      }),
+    [sessionClock, supplier360Report, visiblePurchaseEntries],
+  );
+  const dependencyRiskReport = useMemo<DependencyRiskReport>(
+    () =>
+      buildDependencyRiskReport({
+        now: sessionClock,
+        orders: visibleOrders,
+        purchases: visiblePurchaseEntries,
+      }),
+    [sessionClock, visibleOrders, visiblePurchaseEntries],
+  );
+  const promotionMarginGuard = useMemo<PromotionMarginGuardReport>(
+    () =>
+      promotions
+        ? evaluatePromotionMarginGuard(promotions, visibleProducts, { minMarginRate: reportMarginValue })
+        : {
+            blocksPromotionChanges: false,
+            lines: [],
+            summary: {
+              activeComboCount: 0,
+              blockedCount: 0,
+              couponRisk: false,
+              minMarginRate: reportMarginValue,
+              offerProductCount: 0,
+              reviewCount: 0,
+            },
+          },
+    [promotions, reportMarginValue, visibleProducts],
+  );
+  const featureFlagReport = useMemo(
+    () =>
+      createFeatureFlagReport(appConfig.featureFlags, {
+        environment: appConfig.environment,
+        role: adminRole,
+        storeId: effectiveStoreId,
+        userEmail: adminSession?.email,
+      }),
+    [adminRole, adminSession?.email, effectiveStoreId],
+  );
+  const isAdminFeatureEnabled = useCallback(
+    (key: FeatureFlagKey) => featureFlagReport.find((line) => line.key === key)?.enabled ?? false,
+    [featureFlagReport],
+  );
+  const canUseAdvancedPromotions = canManagePromotions && isAdminFeatureEnabled('advanced_promotions');
+  const canUseBackupRecoveryDrill = canManageBackups && isAdminFeatureEnabled('backup_recovery_drill');
+  const canUseFinancialReconciliation = isAdminFeatureEnabled('financial_reconciliation');
+  const canManageScopedCash = canManageCash && !isGlobalStoreScope && isAdminFeatureEnabled('cash_close_v2');
 
   const {
     activeCashShift,
@@ -592,15 +1361,105 @@ export default function AdminApp() {
     updateExpenseDraft,
   } = useCashCloseController({
     adminSession,
-    canManageCash,
-    cashClosures,
-    operatingExpenses,
+    canManageCash: canManageScopedCash,
+    cashClosures: visibleCashClosures,
+    operatingExpenses: visibleOperatingExpenses,
     onRecordAudit: recordAdminAudit,
-    orders,
+    orders: visibleOrders,
     paymentMethods,
     setCashClosures,
     setOperatingExpenses,
+    storeId: effectiveStoreId,
   });
+  const internalNotificationCenter = useMemo<InternalNotificationCenter>(
+    () =>
+      buildInternalNotificationCenter({
+        activeCashShift,
+        approvalRequests,
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+        outboxEntries,
+        products: visibleProducts,
+      }),
+    [
+      activeCashShift,
+      approvalRequests,
+      outboxEntries,
+      sessionClock,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleProducts,
+    ],
+  );
+  const adminPresenceCenter = useMemo<AdminPresenceCenter>(
+    () =>
+      buildAdminPresenceCenter({
+        currentAdminEmail: adminSession?.email,
+        locks: adminRecordLocks,
+        now: sessionClock,
+        presences: adminPresences,
+      }),
+    [adminPresences, adminRecordLocks, adminSession?.email, sessionClock],
+  );
+  const adminRemoteConfigSummary = useMemo<AdminRemoteConfigSummary>(
+    () => buildAdminRemoteConfigSummary(activeAdminRemoteConfig),
+    [activeAdminRemoteConfig],
+  );
+  const reportSnapshotHistory = useMemo<ReportSnapshotHistory>(
+    () =>
+      buildReportSnapshotHistory(
+        reportSnapshots.filter((snapshot) => normalizeStoreId(snapshot.storeId) === normalizeStoreId(effectiveStoreId)),
+      ),
+    [effectiveStoreId, reportSnapshots],
+  );
+  const createReportSnapshotNow = useCallback(async () => {
+    try {
+      const snapshot = await createAndSaveReportSnapshot({
+        cashClosures: visibleCashClosures,
+        claims: visibleOrderClaims,
+        generatedAt: sessionClock.toISOString(),
+        orders: visibleOrders,
+        period: 'daily',
+        products: visibleProducts,
+        purchases: visiblePurchaseEntries,
+        storeId: effectiveStoreId,
+      });
+
+      setReportSnapshots((current) => [
+        snapshot,
+        ...current.filter((currentSnapshot) => currentSnapshot.id !== snapshot.id),
+      ].slice(0, 180));
+      await recordAdminAudit(
+        'report_snapshot_created',
+        'report',
+        snapshot.id,
+        `${snapshot.periodStart}: ventas ${formatCurrency(snapshot.metrics.salesTotal)}`,
+        'normal',
+        { storeId: effectiveStoreId },
+      );
+      Alert.alert('Snapshot guardado', `Corte ${snapshot.periodStart} creado para reportes historicos.`);
+    } catch (error) {
+      await recordAdminError(error, {
+        action: 'report_snapshot_failed',
+        entityId: effectiveStoreId,
+        entityType: 'report',
+        screen: 'dashboard',
+        severity: 'warning',
+      });
+      Alert.alert('No se pudo guardar corte', 'Intenta nuevamente o revisa almacenamiento local/Supabase.');
+    }
+  }, [
+    effectiveStoreId,
+    recordAdminAudit,
+    recordAdminError,
+    sessionClock,
+    visibleCashClosures,
+    visibleOrderClaims,
+    visibleOrders,
+    visibleProducts,
+    visiblePurchaseEntries,
+  ]);
 
   const {
     courierMembers,
@@ -614,22 +1473,598 @@ export default function AdminApp() {
     criticalStockProducts,
     delayedOrders,
     lowStockProducts,
-    orders,
+    orders: visibleOrders,
     outboxEntries,
     paymentMethods,
-    products,
+    products: visibleProducts,
     readyOrders,
     readyOrdersWithoutCourier,
     sessionClock,
     stockRiskProducts,
     statusCounts,
     syncEvents,
-    teamMembers,
+    teamMembers: visibleTeamMembers,
   });
 
-  const paymentReconciliationReport = useMemo<PaymentReconciliationReport>(
-    () => buildPaymentReconciliationReport(orders, { now: sessionClock }),
-    [orders, sessionClock],
+  const riskyOrderDetectorReport = useMemo<RiskyOrderDetectorReport>(
+    () =>
+      buildRiskyOrderDetectorReport({
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+        paymentReconciliationReport,
+        products: visibleProducts,
+        stockoutPredictionReport,
+      }),
+    [
+      paymentReconciliationReport,
+      sessionClock,
+      stockoutPredictionReport,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleProducts,
+    ],
+  );
+  const advancedOrderQualityReport = useMemo<AdvancedOrderQualityReport>(
+    () =>
+      buildAdvancedOrderQualityReport({
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+        paymentReconciliationReport,
+        preparations: visibleOrderPreparations,
+        statusHistory: visibleOrderStatusHistory,
+      }),
+    [
+      paymentReconciliationReport,
+      sessionClock,
+      visibleOrderClaims,
+      visibleOrderPreparations,
+      visibleOrders,
+      visibleOrderStatusHistory,
+    ],
+  );
+  const recurringClaimsReport = useMemo<RecurringClaimsReport>(
+    () =>
+      buildRecurringClaimsReport({
+        advancedOrderQualityReport,
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+      }),
+    [advancedOrderQualityReport, sessionClock, visibleOrderClaims, visibleOrders],
+  );
+  const returnsRefundsReport = useMemo<ReturnsRefundsReport>(
+    () =>
+      buildReturnsRefundsReport({
+        auditEvents: visibleAuditEvents,
+        cashClosures: visibleCashClosures,
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+        paymentReconciliationReport,
+        stockMovements: visibleStockMovements,
+      }),
+    [
+      paymentReconciliationReport,
+      sessionClock,
+      visibleAuditEvents,
+      visibleCashClosures,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleStockMovements,
+    ],
+  );
+  const operationalEventLedgerReport = useMemo<OperationalEventLedgerReport>(
+    () =>
+      buildOperationalEventLedgerReport({
+        auditEvents: visibleAuditEvents,
+        cashClosures: visibleCashClosures,
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orderPaymentHistory: visibleOrderPaymentHistory,
+        orders: visibleOrders,
+        orderStatusHistory: visibleOrderStatusHistory,
+        paymentReconciliationReport,
+        purchases: visiblePurchaseEntries,
+        returnsRefundsReport,
+        stockMovements: visibleStockMovements,
+      }),
+    [
+      paymentReconciliationReport,
+      returnsRefundsReport,
+      sessionClock,
+      visibleAuditEvents,
+      visibleCashClosures,
+      visibleOrderClaims,
+      visibleOrderPaymentHistory,
+      visibleOrders,
+      visibleOrderStatusHistory,
+      visiblePurchaseEntries,
+      visibleStockMovements,
+    ],
+  );
+  const projectedCashFlowReport = useMemo<ProjectedCashFlowReport>(
+    () =>
+      buildProjectedCashFlowReport({
+        cashClosurePreview,
+        demandForecastReport,
+        expenses: visibleOperatingExpenses,
+        now: sessionClock,
+        ownerReplenishmentReport,
+        products: visibleProducts,
+        promotions,
+        returnsRefundsReport,
+        supplierPayableReport,
+      }),
+    [
+      cashClosurePreview,
+      demandForecastReport,
+      ownerReplenishmentReport,
+      promotions,
+      returnsRefundsReport,
+      sessionClock,
+      supplierPayableReport,
+      visibleOperatingExpenses,
+      visibleProducts,
+    ],
+  );
+  const weeklyCashPredictionReport = useMemo<WeeklyCashPredictionReport>(
+    () => buildWeeklyCashPredictionReport({ projectedCashFlowReport }),
+    [projectedCashFlowReport],
+  );
+  const operationalSlaReport = useMemo<OperationalSlaReport>(
+    () =>
+      buildOperationalSlaReport({
+        cashClosurePreview,
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+        paymentReconciliationReport,
+        preparations: visibleOrderPreparations,
+        purchases: visiblePurchaseEntries,
+        teamMembers: visibleTeamMembers,
+      }),
+    [
+      cashClosurePreview,
+      paymentReconciliationReport,
+      sessionClock,
+      visibleOrderClaims,
+      visibleOrderPreparations,
+      visibleOrders,
+      visiblePurchaseEntries,
+      visibleTeamMembers,
+    ],
+  );
+  const operationalComplianceMonitorReport = useMemo<OperationalComplianceMonitorReport>(
+    () =>
+      buildOperationalComplianceMonitorReport({
+        now: sessionClock,
+        operationalEventLedgerReport,
+        operationalSlaReport,
+      }),
+    [operationalEventLedgerReport, operationalSlaReport, sessionClock],
+  );
+  const lossShrinkageReport = useMemo<LossShrinkageReport>(
+    () =>
+      buildLossShrinkageReport({
+        cashClosurePreview,
+        claims: visibleOrderClaims,
+        orderQualityReport: advancedOrderQualityReport,
+        orders: visibleOrders,
+        paymentReconciliationReport,
+        products: visibleProducts,
+      }),
+    [
+      advancedOrderQualityReport,
+      cashClosurePreview,
+      paymentReconciliationReport,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleProducts,
+    ],
+  );
+  const hiddenLossCenterReport = useMemo<HiddenLossCenterReport>(
+    () =>
+      buildHiddenLossCenterReport({
+        cashClosurePreview,
+        lossShrinkageReport,
+        now: sessionClock,
+        orders: visibleOrders,
+        pricingGuardReport,
+        products: visibleProducts,
+        stockMovements: visibleStockMovements,
+      }),
+    [
+      cashClosurePreview,
+      lossShrinkageReport,
+      pricingGuardReport,
+      sessionClock,
+      visibleOrders,
+      visibleProducts,
+      visibleStockMovements,
+    ],
+  );
+  const dangerousDiscountControlReport = useMemo<DangerousDiscountControlReport>(
+    () =>
+      buildDangerousDiscountControlReport({
+        minMarginRate: reportMarginValue,
+        now: sessionClock,
+        orders: visibleOrders,
+        products: visibleProducts,
+      }),
+    [reportMarginValue, sessionClock, visibleOrders, visibleProducts],
+  );
+  const dormantProductsReport = useMemo<DormantProductsReport>(
+    () =>
+      buildDormantProductsReport({
+        now: sessionClock,
+        productCategoryProfitabilityReport,
+        products: visibleProducts,
+        stockMovements: visibleStockMovements,
+      }),
+    [productCategoryProfitabilityReport, sessionClock, visibleProducts, visibleStockMovements],
+  );
+  const operationalTasksReport = useMemo<OperationalTasksReport>(
+    () =>
+      buildOperationalTasksReport({
+        cashClosurePreview,
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+        outboxEntries,
+        paymentReconciliationReport,
+        products: visibleProducts,
+        supplier360Report,
+        teamMembers: visibleTeamMembers,
+      }),
+    [
+      cashClosurePreview,
+      outboxEntries,
+      paymentReconciliationReport,
+      sessionClock,
+      supplier360Report,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleProducts,
+      visibleTeamMembers,
+    ],
+  );
+  const operationalAnomalyReport = useMemo<OperationalAnomalyReport>(
+    () =>
+      buildOperationalAnomalyReport({
+        auditEvents: visibleAuditEvents,
+        cashClosures: visibleCashClosures,
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+        paymentReconciliationReport,
+        purchases: visiblePurchaseEntries,
+        stockMovements: visibleStockMovements,
+      }),
+    [
+      paymentReconciliationReport,
+      sessionClock,
+      visibleAuditEvents,
+      visibleCashClosures,
+      visibleOrderClaims,
+      visibleOrders,
+      visiblePurchaseEntries,
+      visibleStockMovements,
+    ],
+  );
+  const actionComplianceReport = useMemo<ActionComplianceReport>(
+    () =>
+      buildActionComplianceReport({
+        auditEvents: visibleAuditEvents,
+        cashClosures: visibleCashClosures,
+        currentRole: adminRole,
+        currentStoreId: effectiveStoreId,
+        now: sessionClock,
+        orders: visibleOrders,
+        outboxEntries,
+        purchases: visiblePurchaseEntries,
+        stockMovements: visibleStockMovements,
+      }),
+    [
+      adminRole,
+      effectiveStoreId,
+      outboxEntries,
+      sessionClock,
+      visibleAuditEvents,
+      visibleCashClosures,
+      visibleOrders,
+      visiblePurchaseEntries,
+      visibleStockMovements,
+    ],
+  );
+  const sensitiveChangeAuditReport = useMemo<SensitiveChangeAuditReport>(
+    () =>
+      buildSensitiveChangeAuditReport({
+        auditEvents: visibleAuditEvents,
+        now: sessionClock,
+      }),
+    [sessionClock, visibleAuditEvents],
+  );
+  const postMortemReport = useMemo<PostMortemReport>(
+    () =>
+      buildPostMortemReport({
+        appErrorEvents,
+        cashClosures: visibleCashClosures,
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        operationalAnomalyReport,
+        orders: visibleOrders,
+        outboxEntries,
+        paymentReconciliationReport,
+        products: visibleProducts,
+        teamMembers: visibleTeamMembers,
+      }),
+    [
+      appErrorEvents,
+      operationalAnomalyReport,
+      outboxEntries,
+      paymentReconciliationReport,
+      sessionClock,
+      visibleCashClosures,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleProducts,
+      visibleTeamMembers,
+    ],
+  );
+  const ownerDecisionBookReport = useMemo<OwnerDecisionBookReport>(
+    () =>
+      buildOwnerDecisionBookReport({
+        auditEvents: visibleAuditEvents,
+        cashClosures: visibleCashClosures,
+        now: sessionClock,
+        purchases: visiblePurchaseEntries,
+        stockMovements: visibleStockMovements,
+      }),
+    [sessionClock, visibleAuditEvents, visibleCashClosures, visiblePurchaseEntries, visibleStockMovements],
+  );
+  const storeRiskMapReport = useMemo<StoreRiskMapReport>(
+    () =>
+      buildStoreRiskMapReport({
+        cashClosures: visibleCashClosures,
+        claims: visibleOrderClaims,
+        now: sessionClock,
+        orders: visibleOrders,
+        outboxEntries,
+        paymentReconciliationReport,
+        products: visibleProducts,
+        purchases: visiblePurchaseEntries,
+        teamMembers: visibleTeamMembers,
+      }),
+    [
+      outboxEntries,
+      paymentReconciliationReport,
+      sessionClock,
+      visibleCashClosures,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleProducts,
+      visiblePurchaseEntries,
+      visibleTeamMembers,
+    ],
+  );
+  const multiStoreOperationsReport = useMemo<MultiStoreOperationsReport>(
+    () =>
+      buildMultiStoreOperationsReport({
+        cashClosures: canUseGlobalStoreScope ? cashClosures : visibleCashClosures,
+        generatedAt: sessionClock.toISOString(),
+        orders: canUseGlobalStoreScope ? orders : visibleOrders,
+        products: canUseGlobalStoreScope ? products : visibleProducts,
+        teamMembers: canUseGlobalStoreScope ? teamMembers : visibleTeamMembers,
+      }),
+    [
+      canUseGlobalStoreScope,
+      cashClosures,
+      orders,
+      products,
+      sessionClock,
+      teamMembers,
+      visibleCashClosures,
+      visibleOrders,
+      visibleProducts,
+      visibleTeamMembers,
+    ],
+  );
+  const operationalDecisionSimulationReport = useMemo<OperationalDecisionSimulationReport>(
+    () =>
+      buildOperationalDecisionSimulationReport({
+        cashDifference: cashClosurePreview.difference,
+        fallbackMargin: reportMarginValue,
+        minMarginRate: reportMarginValue,
+        orders: visibleOrders,
+        products: visibleProducts,
+        purchases: visiblePurchaseEntries,
+        transferSuggestions: multiStoreOperationsReport.transferSuggestions,
+      }),
+    [
+      cashClosurePreview.difference,
+      multiStoreOperationsReport.transferSuggestions,
+      reportMarginValue,
+      visibleOrders,
+      visibleProducts,
+      visiblePurchaseEntries,
+    ],
+  );
+  const readyDeliveryCount = readyOrders.filter((order) => order.deliveryMethod === 'delivery').length;
+  const delayedDeliveryCount = delayedOrders.filter((order) => order.deliveryMethod === 'delivery').length;
+  const openClaimCount = visibleOrderClaims.filter((claim) => claim.status === 'open' || claim.status === 'in_review').length;
+  const operationsCommandCenter = useMemo<OperationsCommandCenter>(
+    () =>
+      buildOperationsCommandCenter({
+        activeCourierCount: courierMembers.filter((courier) =>
+          visibleOrders.some(
+            (order) =>
+              order.courierEmail === courier.email &&
+              order.deliveryMethod === 'delivery' &&
+              !['cancelled', 'delivered'].includes(order.status),
+          ),
+        ).length,
+        cashClosurePreview,
+        criticalStockProducts,
+        delayedOrders,
+        now: sessionClock,
+        orders: visibleOrders,
+        outboxEntries,
+        paymentReconciliationReport,
+      }),
+    [
+      cashClosurePreview,
+      courierMembers,
+      criticalStockProducts,
+      delayedOrders,
+      outboxEntries,
+      paymentReconciliationReport,
+      sessionClock,
+      visibleOrders,
+    ],
+  );
+  const dailyEmergencyModeReport = useMemo<DailyEmergencyModeReport>(
+    () =>
+      buildDailyEmergencyModeReport({
+        cashClosurePreview,
+        delayedDeliveryCount,
+        now: sessionClock,
+        operationsCommandCenter,
+        operationalTasksReport,
+        paymentReconciliationReport,
+        readyDeliveryCount,
+        stockoutPredictionReport,
+      }),
+    [
+      cashClosurePreview,
+      delayedDeliveryCount,
+      operationsCommandCenter,
+      operationalTasksReport,
+      paymentReconciliationReport,
+      readyDeliveryCount,
+      sessionClock,
+      stockoutPredictionReport,
+    ],
+  );
+  const businessHealthScoreReport = useMemo<BusinessHealthScoreReport>(
+    () =>
+      buildBusinessHealthScoreReport({
+        cashCloseStats,
+        cashClosurePreview,
+        claimOpenCount: openClaimCount,
+        dashboardStats,
+        delayedOrderCount: delayedOrders.length,
+        inventoryBatchExpiryReport,
+        lossShrinkageReport,
+        now: sessionClock,
+        paymentReconciliationReport,
+        pricingGuardReport,
+        readyDeliveryCount,
+        stockoutPredictionReport,
+      }),
+    [
+      cashCloseStats,
+      cashClosurePreview,
+      dashboardStats,
+      delayedOrders.length,
+      inventoryBatchExpiryReport,
+      lossShrinkageReport,
+      openClaimCount,
+      paymentReconciliationReport,
+      pricingGuardReport,
+      readyDeliveryCount,
+      sessionClock,
+      stockoutPredictionReport,
+    ],
+  );
+  const pendingDecisionCenterReport = useMemo<PendingDecisionCenterReport>(
+    () =>
+      buildPendingDecisionCenterReport({
+        inventoryBatchExpiryReport,
+        lossShrinkageReport,
+        now: sessionClock,
+        ownerReplenishmentReport,
+        paymentReconciliationReport,
+        pricingGuardReport,
+        promotionMarginGuardReport: promotionMarginGuard,
+        returnsRefundsReport,
+      }),
+    [
+      inventoryBatchExpiryReport,
+      lossShrinkageReport,
+      ownerReplenishmentReport,
+      paymentReconciliationReport,
+      pricingGuardReport,
+      promotionMarginGuard,
+      returnsRefundsReport,
+      sessionClock,
+    ],
+  );
+  const decisionCashProjectionReport = useMemo<DecisionCashProjectionReport>(
+    () =>
+      buildDecisionCashProjectionReport({
+        now: sessionClock,
+        pendingDecisionCenterReport,
+        projectedCashFlowReport,
+      }),
+    [pendingDecisionCenterReport, projectedCashFlowReport, sessionClock],
+  );
+  const smartDayCloseReport = useMemo<SmartDayCloseReport>(
+    () =>
+      buildSmartDayCloseReport({
+        cashCloseStats,
+        cashClosurePreview,
+        dashboardStats,
+        lossShrinkageReport,
+        now: sessionClock,
+        operationalTasksReport,
+        orders: visibleOrders,
+        paymentReconciliationReport,
+        pendingDecisionCenterReport,
+        purchases: visiblePurchaseEntries,
+      }),
+    [
+      cashCloseStats,
+      cashClosurePreview,
+      dashboardStats,
+      lossShrinkageReport,
+      operationalTasksReport,
+      paymentReconciliationReport,
+      pendingDecisionCenterReport,
+      sessionClock,
+      visibleOrders,
+      visiblePurchaseEntries,
+    ],
+  );
+  const offlineFirstReport = useMemo<OfflineFirstReport>(
+    () =>
+      buildOfflineFirstReport({
+        now: sessionClock,
+        orders: visibleOrders,
+        outboxEntries,
+        syncEvents,
+      }),
+    [outboxEntries, sessionClock, syncEvents, visibleOrders],
+  );
+  const adminSecurityGovernanceReport = useMemo<AdminSecurityGovernanceReport>(
+    () =>
+      buildAdminSecurityGovernanceReport({
+        auditEvents: visibleAuditEvents,
+        currentRole: adminRole,
+        loginLockStatus,
+        now: sessionClock,
+        teamMembers: visibleTeamMembers,
+      }),
+    [adminRole, loginLockStatus, sessionClock, visibleAuditEvents, visibleTeamMembers],
+  );
+  const visibleOrdersById = useMemo(
+    () =>
+      visibleOrders.reduce<Record<string, AdminOrder>>((indexedOrders, order) => {
+        indexedOrders[order.id] = order;
+        return indexedOrders;
+      }, {}),
+    [visibleOrders],
   );
   const operationalIncidentCenter = useMemo<OperationalIncidentCenter>(
     () =>
@@ -659,7 +2094,7 @@ export default function AdminApp() {
         criticalStockProducts,
         delayedOrders,
         now: sessionClock,
-        orders,
+        orders: visibleOrders,
         outboxEntries,
         alertAcknowledgements: operationalHealthRemoteSnapshot.operationalAlertAcknowledgements,
         rpcRateLimitAlerts: operationalHealthRemoteSnapshot.rpcRateLimitAlerts,
@@ -670,7 +2105,7 @@ export default function AdminApp() {
       delayedOrders,
       operationalHealthRemoteSnapshot.operationalAlertAcknowledgements,
       operationalHealthRemoteSnapshot.rpcRateLimitAlerts,
-      orders,
+      visibleOrders,
       outboxEntries,
       sessionClock,
     ],
@@ -683,7 +2118,7 @@ export default function AdminApp() {
         backupRecords,
         externalAlertDeliveries: operationalHealthRemoteSnapshot.externalAlertDeliveries,
         now: sessionClock,
-        orders,
+        orders: visibleOrders,
         outboxEntries,
         rpcRateLimitAlerts: operationalHealthRemoteSnapshot.rpcRateLimitAlerts,
         schemaMigrations: operationalHealthRemoteSnapshot.schemaMigrations,
@@ -692,11 +2127,201 @@ export default function AdminApp() {
       appErrorEvents,
       backupRecords,
       operationalHealthRemoteSnapshot,
-      orders,
+      visibleOrders,
       outboxEntries,
       sessionClock,
     ],
   );
+  const adminObservability = useMemo<AdminObservabilityState>(() => {
+    const latestHealthRun = [...operationalHealthRemoteSnapshot.operationalHealthRuns].sort(
+      (first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt),
+    )[0];
+    const connectionTone: AppBadgeTone = isOffline
+      ? 'red'
+      : adminSession?.mode === 'supabase'
+        ? 'green'
+        : 'blue';
+    const connectionValue = isOffline
+      ? 'Sin conexion'
+      : adminSession?.mode === 'supabase'
+        ? 'Remoto'
+        : 'Local';
+    const syncTone = toBadgeTone(syncDiagnostics.summaryTone);
+    const schemaTone: AppBadgeTone = operationalHealthSummary.schemaMigrationBehind
+      ? 'red'
+      : operationalHealthSummary.latestMigrationVersion
+        ? 'green'
+        : 'yellow';
+    const errorTone: AppBadgeTone = operationalHealthSummary.recentErrorCount > 5
+      ? 'red'
+      : operationalHealthSummary.recentErrorCount > 0
+        ? 'yellow'
+        : 'green';
+    const edgeTone: AppBadgeTone = latestHealthRun?.status === 'failed'
+      ? 'red'
+      : latestHealthRun?.status === 'warning' || operationalHealthSummary.externalAlertFailedCount > 0
+        ? 'yellow'
+        : latestHealthRun
+          ? 'green'
+          : 'yellow';
+    const healthTone = toBadgeTone(operationalHealthSummary.overallTone);
+    const hasRedSignal =
+      isOffline ||
+      syncTone === 'red' ||
+      schemaTone === 'red' ||
+      errorTone === 'red' ||
+      edgeTone === 'red' ||
+      healthTone === 'red';
+    const hasYellowSignal =
+      syncTone === 'yellow' ||
+      schemaTone === 'yellow' ||
+      errorTone === 'yellow' ||
+      edgeTone === 'yellow' ||
+      healthTone === 'yellow';
+    const isLocalMode = adminSession?.mode !== 'supabase';
+    const summaryTone: AppBadgeTone = hasRedSignal
+      ? 'red'
+      : hasYellowSignal
+        ? 'yellow'
+        : isLocalMode
+          ? 'blue'
+          : 'green';
+    const summaryLabel = summaryTone === 'red'
+      ? 'Revisar ahora'
+      : summaryTone === 'yellow'
+        ? 'Con pendientes'
+        : summaryTone === 'blue'
+          ? 'Modo local'
+          : 'Operativo';
+    const edgeValue = latestHealthRun
+      ? latestHealthRun.status === 'ok'
+        ? 'OK'
+        : latestHealthRun.status === 'running'
+          ? 'Corriendo'
+          : latestHealthRun.status === 'warning'
+            ? 'Advertencia'
+            : 'Fallo'
+      : 'Sin lectura';
+    const edgeDetail = latestHealthRun
+      ? `Health ${formatObservabilityTime(latestHealthRun.finishedAt ?? latestHealthRun.createdAt, sessionClock)}`
+      : operationalHealthSummary.externalAlertFailedCount > 0
+        ? `${operationalHealthSummary.externalAlertFailedCount} alerta(s) fallidas`
+        : 'Sin corrida remota';
+    const enabledFeatureFlags = featureFlagReport.filter((line) => line.enabled);
+    const blockedFeatureFlags = featureFlagReport.length - enabledFeatureFlags.length;
+    const items: AdminObservabilityState['items'] = [
+      {
+        detail: adminSession?.mode === 'supabase' ? 'Supabase activo' : 'Respaldo local visible',
+        id: 'connection',
+        label: 'Conexion',
+        tone: connectionTone,
+        value: connectionValue,
+      },
+      {
+        detail: syncDiagnostics.lastFailureAt
+          ? `Fallo ${formatObservabilityTime(syncDiagnostics.lastFailureAt, sessionClock).toLowerCase()}`
+          : syncDiagnostics.summaryLabel,
+        id: 'last-sync',
+        label: 'Ultimo sync',
+        tone: syncTone,
+        value: formatObservabilityTime(syncDiagnostics.lastSuccessAt, sessionClock),
+      },
+      {
+        detail: 'Build instalado',
+        id: 'app-version',
+        label: 'App',
+        tone: 'neutral',
+        value: `v${APPMAYDA_APP_VERSION}`,
+      },
+      {
+        detail: operationalHealthSummary.schemaMigrationBehind
+          ? `Esperado ${EXPECTED_SCHEMA_MIGRATION_VERSION}`
+          : 'Migraciones al dia',
+        id: 'schema',
+        label: 'Schema',
+        tone: schemaTone,
+        value: operationalHealthSummary.latestMigrationVersion
+          ? `v${operationalHealthSummary.latestMigrationVersion}`
+          : 'Sin lectura',
+      },
+      {
+        detail: edgeDetail,
+        id: 'edge-functions',
+        label: 'Edge',
+        tone: edgeTone,
+        value: edgeValue,
+      },
+      {
+        detail: adminSession?.email ?? 'Sin sesion activa',
+        id: 'user-role',
+        label: 'Usuario',
+        tone: adminSession ? 'green' : 'neutral',
+        value: roleLabels[adminRole],
+      },
+      {
+        detail: blockedFeatureFlags > 0 ? `${blockedFeatureFlags} fuera de rollout` : appConfig.environment,
+        id: 'feature-flags',
+        label: 'Flags',
+        tone: blockedFeatureFlags > 0 ? 'yellow' : 'green',
+        value: `${enabledFeatureFlags.length} activas`,
+      },
+      {
+        detail: `${adminPresenceCenter.summary.blockingLockCount} bloqueo(s) activos`,
+        id: 'admin-presence',
+        label: 'Admins',
+        tone: adminPresenceCenter.summary.blockingLockCount > 0 ? 'yellow' : 'green',
+        value: `${adminPresenceCenter.summary.activeAdminCount} en vivo`,
+      },
+      {
+        detail: `${adminRemoteConfigSummary.summary.reviewRuleCount} regla(s) por revisar`,
+        id: 'remote-config',
+        label: 'Config',
+        tone: adminRemoteConfigSummary.summary.reviewRuleCount > 0 ? 'yellow' : 'green',
+        value: `${adminRemoteConfigSummary.summary.activeFeatureCount} flags`,
+      },
+      {
+        detail: reportSnapshotHistory.latest
+          ? `Ultimo ${reportSnapshotHistory.latest.periodStart}`
+          : 'Sin cortes aun',
+        id: 'report-snapshots',
+        label: 'Snapshots',
+        tone: reportSnapshotHistory.latest ? 'green' : 'yellow',
+        value: `${reportSnapshotHistory.snapshots.length}`,
+      },
+      {
+        detail: 'Ultimas 24 h',
+        id: 'recent-errors',
+        label: 'Errores',
+        tone: errorTone,
+        value: `${operationalHealthSummary.recentErrorCount}`,
+      },
+      {
+        detail: `${syncDiagnostics.failedOutboxCount} fallidas`,
+        id: 'outbox',
+        label: 'Outbox',
+        tone: syncTone,
+        value: `${syncDiagnostics.pendingOutboxCount} en cola`,
+      },
+    ];
+
+    return {
+      items,
+      summaryLabel,
+      summaryTone,
+    };
+  }, [
+    adminRole,
+    adminSession,
+    adminPresenceCenter,
+    adminRemoteConfigSummary,
+    featureFlagReport,
+    isOffline,
+    operationalHealthRemoteSnapshot.operationalHealthRuns,
+    operationalHealthSummary,
+    reportSnapshotHistory,
+    sessionClock,
+    syncDiagnostics,
+  ]);
   const operationalAlertHistory = useMemo<OperationalAlertHistoryItem[]>(
     () =>
       buildOperationalAlertHistory({
@@ -710,98 +2335,32 @@ export default function AdminApp() {
       sessionClock,
     ],
   );
+  const adminOfflineMode = useMemo(() => {
+    const isRemoteMode = adminSession?.mode === 'supabase';
+    const pendingActionCount = syncDiagnostics.pendingOutboxCount;
+    const riskyActionsBlocked = !isRemoteMode || isOffline;
+    const syncIssueCount = syncDiagnostics.failedOutboxCount + syncDiagnostics.staleOutboxCount;
+    const detail = riskyActionsBlocked
+      ? `${pendingActionCount} accion(es) pendientes. Acciones criticas como cierre de caja, reembolsos, archivo de productos y ajustes grandes requieren remoto.`
+      : pendingActionCount > 0
+        ? `${pendingActionCount} accion(es) esperan sincronizacion; puedes reintentar cada pedido/producto desde outbox.`
+        : 'Remoto activo y sin acciones locales pendientes.';
 
-  const sendNotificationExternal = async (notification: OperationalNotification) => {
-    if (sendingExternalAlertId) {
-      return;
-    }
-
-    setSendingExternalAlertId(notification.id);
-
-    try {
-      const result = await sendExternalOperationalAlert(notification);
-
-      setOperationalHealthRemoteSnapshot((current) => ({
-        ...current,
-        externalAlertDeliveries: [
-          ...result.deliveries,
-          ...current.externalAlertDeliveries,
-        ].slice(0, 30),
-      }));
-      await recordAdminAudit(
-        'external_operational_alert_sent',
-        'report',
-        notification.id,
-        `${notification.title}: ${result.sentCount} canal(es) enviados`,
-        notification.severity === 'high' ? 'high' : 'normal',
-        {
-          channels: notification.channels,
-          sentCount: result.sentCount,
-        },
-      );
-      Alert.alert(
-        result.sentCount > 0 ? 'Alerta externa enviada' : 'Sin canales configurados',
-        result.sentCount > 0
-          ? `${result.sentCount} canal(es) recibieron la alerta.`
-          : 'Configura los webhooks de email, Slack, WhatsApp Business o webhook general en Supabase.',
-      );
-    } catch (error) {
-      await recordAdminError(error, {
-        action: 'external_operational_alert_failed',
-        entityId: notification.id,
-        entityType: 'report',
-        screen: activeTab,
-        severity: 'error',
-      });
-      Alert.alert('No se pudo enviar', error instanceof Error ? error.message : 'Revisa la configuracion externa.');
-    } finally {
-      setSendingExternalAlertId(null);
-    }
-  };
-
-  const saveOperationalAlertStatus = async (input: SaveOperationalAlertAcknowledgementInput) => {
-    try {
-      const acknowledgement = await saveOperationalAlertAcknowledgement({
-        ...input,
-        actorEmail: adminSession?.email ?? input.actorEmail,
-      });
-      const upsertAcknowledgement = (items: OperationalAlertAcknowledgement[]) => [
-        acknowledgement,
-        ...items.filter((item) =>
-          item.alertSource !== acknowledgement.alertSource || item.alertKey !== acknowledgement.alertKey,
-        ),
-      ].slice(0, 120);
-
-      setOperationalHealthRemoteSnapshot((current) => ({
-        ...current,
-        operationalAlertAcknowledgements: upsertAcknowledgement(current.operationalAlertAcknowledgements),
-      }));
-      await recordAdminAudit(
-        'operational_alert_status_saved',
-        'report',
-        input.alertId,
-        `${input.status}: ${input.note?.trim() || 'sin nota'}`,
-        input.status === 'resolved' ? 'normal' : 'high',
-        {
-          alertKey: input.alertKey,
-          alertSource: input.alertSource,
-          status: input.status,
-        },
-      );
-      Alert.alert('Alerta actualizada', 'El estado y la nota quedaron registrados.');
-      return true;
-    } catch (error) {
-      await recordAdminError(error, {
-        action: 'operational_alert_status_failed',
-        entityId: input.alertId,
-        entityType: 'report',
-        screen: activeTab,
-        severity: 'error',
-      });
-      Alert.alert('No se pudo guardar', error instanceof Error ? error.message : 'Revisa la conexion o la migracion.');
-      return false;
-    }
-  };
+    return {
+      detail,
+      isOffline,
+      isRemoteMode,
+      pendingActionCount,
+      riskyActionsBlocked,
+      syncIssueCount,
+    };
+  }, [
+    adminSession?.mode,
+    isOffline,
+    syncDiagnostics.failedOutboxCount,
+    syncDiagnostics.pendingOutboxCount,
+    syncDiagnostics.staleOutboxCount,
+  ]);
 
   const runPrivacyRetentionCleanupNow = async () => {
     if (!canManageBackups) {
@@ -846,105 +2405,402 @@ export default function AdminApp() {
     }
   };
 
-  const customerInsights = useMemo<CustomerInsight[]>(() => {
-    return buildCustomerCrmInsights({
-      now: sessionClock,
-      orders: sortedOrders,
-      profiles: customerProfiles,
-    });
-  }, [customerProfiles, sessionClock, sortedOrders]);
-
-  const customerCrmStats = useMemo(() => buildCustomerCrmStats(customerInsights), [customerInsights]);
-  const customerMarketingSummaries = useMemo(
-    () => buildCustomerMarketingSummaries({ customers: customerInsights, settings: promotions ?? undefined }),
-    [customerInsights, promotions],
-  );
-  const weeklyMarketingCalendar = useMemo(
-    () => buildWeeklyMarketingCalendar({ customers: customerInsights, settings: promotions ?? undefined }),
-    [customerInsights, promotions],
-  );
-
-  const campaignCustomers = useMemo(
+  const {
+    campaignCustomers,
+    customerCrmStats,
+    customerInsights,
+    customerLoyaltyActionReport,
+    customerMarketingSummaries,
+    customerProfitabilityReport,
+    filteredCustomers,
+    postSaleExperienceReport,
+    weeklyMarketingCalendar,
+    whatsappCampaignAssistantReport,
+  } = useAdminCustomersDomain({
+    claims: visibleOrderClaims,
+    customerSearchTerm,
+    customerSegmentFilter,
+    fallbackMargin: reportMarginValue,
+    now: sessionClock,
+    orders: sortedOrders,
+    paymentReconciliationReport,
+    preparations: visibleOrderPreparations,
+    products: visibleProducts,
+    profiles: customerProfiles,
+    promotions,
+    returnsRefundsReport,
+  });
+  const todayActionCenterReport = useMemo<TodayActionCenterReport>(
     () =>
-      customerInsights
-        .filter((customer) => customer.campaignEligible)
-        .sort((first, second) => {
-          if (first.daysSinceLastOrder !== second.daysSinceLastOrder) {
-            return second.daysSinceLastOrder - first.daysSinceLastOrder;
-          }
-
-          return second.totalSpent - first.totalSpent;
-        }),
-    [customerInsights],
+      buildTodayActionCenterReport({
+        customerLoyaltyActionReport,
+        delayedOrders,
+        inventoryBatchExpiryReport,
+        lowStockProducts,
+        now: sessionClock,
+        orders: visibleOrders,
+        paymentReconciliationReport,
+        smartPurchasePlan,
+        stockRiskProducts,
+      }),
+    [
+      customerLoyaltyActionReport,
+      delayedOrders,
+      inventoryBatchExpiryReport,
+      lowStockProducts,
+      paymentReconciliationReport,
+      sessionClock,
+      smartPurchasePlan,
+      stockRiskProducts,
+      visibleOrders,
+    ],
+  );
+  const ownerDailyAssistantReport = useMemo<OwnerDailyAssistantReport>(
+    () =>
+      buildOwnerDailyAssistantReport({
+        activeCashShiftOpen: Boolean(activeCashShift),
+        cashCloseStats,
+        dashboardStats,
+        delayedOrderCount: delayedOrders.length,
+        now: sessionClock,
+        paymentReconciliationReport,
+        readyOrderCount: readyOrders.length,
+        stockoutPredictionReport,
+        todayActionCenterReport,
+      }),
+    [
+      activeCashShift,
+      cashCloseStats,
+      dashboardStats,
+      delayedOrders.length,
+      paymentReconciliationReport,
+      readyOrders.length,
+      sessionClock,
+      stockoutPredictionReport,
+      todayActionCenterReport,
+    ],
+  );
+  const likelyReorderCustomerReport = useMemo<LikelyReorderCustomerReport>(
+    () =>
+      buildLikelyReorderCustomerReport({
+        customerLoyaltyActionReport,
+        customerProfitabilityReport,
+        now: sessionClock,
+      }),
+    [customerLoyaltyActionReport, customerProfitabilityReport, sessionClock],
+  );
+  const ownerWeeklySummaryReport = useMemo<OwnerWeeklySummaryReport>(
+    () =>
+      buildOwnerWeeklySummaryReport({
+        dependencyRiskReport,
+        hiddenLossCenterReport,
+        now: sessionClock,
+        operationalComplianceMonitorReport,
+        productCategoryProfitabilityReport,
+        recurringClaimsReport,
+        riskyOrderDetectorReport,
+        smartPricingControlReport,
+        supplierProductComparatorReport,
+      }),
+    [
+      dependencyRiskReport,
+      hiddenLossCenterReport,
+      operationalComplianceMonitorReport,
+      productCategoryProfitabilityReport,
+      recurringClaimsReport,
+      riskyOrderDetectorReport,
+      sessionClock,
+      smartPricingControlReport,
+      supplierProductComparatorReport,
+    ],
+  );
+  const tomorrowAgendaReport = useMemo<TomorrowAgendaReport>(
+    () =>
+      buildTomorrowAgendaReport({
+        customerLoyaltyActionReport,
+        now: sessionClock,
+        operationalTasksReport,
+        ownerReplenishmentReport,
+        paymentReconciliationReport,
+        pickPackDispatchReport,
+        productTrafficLightReport,
+        staffPlanningReport,
+        stockoutPredictionReport,
+      }),
+    [
+      customerLoyaltyActionReport,
+      operationalTasksReport,
+      ownerReplenishmentReport,
+      paymentReconciliationReport,
+      pickPackDispatchReport,
+      productTrafficLightReport,
+      sessionClock,
+      staffPlanningReport,
+      stockoutPredictionReport,
+    ],
+  );
+  const teamActionRankingReport = useMemo<TeamActionRankingReport>(
+    () =>
+      buildTeamActionRankingReport({
+        customerLoyaltyActionReport,
+        orders: visibleOrders,
+        pickPackDispatchReport,
+        preparationQualityReport,
+        teamMembers: visibleTeamMembers,
+      }),
+    [
+      customerLoyaltyActionReport,
+      pickPackDispatchReport,
+      preparationQualityReport,
+      visibleOrders,
+      visibleTeamMembers,
+    ],
+  );
+  const vipCustomerPanelReport = useMemo<VipCustomerPanelReport>(
+    () =>
+      buildVipCustomerPanelReport({
+        customerLoyaltyActionReport,
+        customerProfitabilityReport,
+      }),
+    [customerLoyaltyActionReport, customerProfitabilityReport],
+  );
+  const goalsBonusesReport = useMemo<GoalsBonusesReport>(
+    () =>
+      buildGoalsBonusesReport({
+        cashClosures: visibleCashClosures,
+        customers: customerInsights,
+        fallbackMargin: reportMarginValue,
+        now: sessionClock,
+        orderQualityReport: advancedOrderQualityReport,
+        operationalSlaReport,
+        orders: visibleOrders,
+        products: visibleProducts,
+        teamMembers: visibleTeamMembers,
+      }),
+    [
+      advancedOrderQualityReport,
+      customerInsights,
+      operationalSlaReport,
+      reportMarginValue,
+      sessionClock,
+      visibleCashClosures,
+      visibleOrders,
+      visibleProducts,
+      visibleTeamMembers,
+    ],
   );
 
-  const filteredCustomers = useMemo(() => {
-    const query = normalizeCustomerCrmText(customerSearchTerm);
+  const advancedPromotionReport = useMemo<AdvancedPromotionReport>(
+    () =>
+      promotions
+        ? buildAdvancedPromotionReport({
+            customerMarketingSummaries,
+            minMarginRate: reportMarginValue,
+            now: sessionClock,
+            products: visibleProducts,
+            promotions,
+          })
+        : {
+            blocksPromotionChanges: false,
+            generatedAt: sessionClock.toISOString(),
+            signals: [],
+            summary: {
+              activeRuleCount: 0,
+              autoBlockedCount: 0,
+              blockedCount: 0,
+              crmSegmentRuleCount: 0,
+              dynamicComboCount: 0,
+              hourlyRuleCount: 0,
+              readyCount: 0,
+              reviewCount: 0,
+              segmentCouponCount: 0,
+              stockLimitedCount: 0,
+              storeScopedRuleCount: 0,
+              twoForOneCandidateCount: 0,
+              volumeDiscountCandidateCount: 0,
+              weekdayRuleCount: 0,
+            },
+          },
+    [customerMarketingSummaries, promotions, reportMarginValue, sessionClock, visibleProducts],
+  );
+  const promotionExperimentReport = useMemo<PromotionExperimentReport>(
+    () =>
+      buildPromotionExperimentReport({
+        claims: visibleOrderClaims,
+        customerInsights,
+        minMarginRate: reportMarginValue,
+        now: sessionClock,
+        orders: visibleOrders,
+        products: visibleProducts,
+        promotions,
+      }),
+    [
+      customerInsights,
+      promotions,
+      reportMarginValue,
+      sessionClock,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleProducts,
+    ],
+  );
+  const promotionResultControlReport = useMemo<PromotionResultControlReport>(
+    () => buildPromotionResultControlReport({ promotionExperimentReport }),
+    [promotionExperimentReport],
+  );
+  const campaignAttributionReport = useMemo<CampaignAttributionReport>(
+    () =>
+      buildCampaignAttributionReport({
+        auditEvents: visibleAuditEvents,
+        claims: visibleOrderClaims,
+        customerInsights,
+        fallbackMargin: reportMarginValue,
+        now: sessionClock,
+        orders: visibleOrders,
+        products: visibleProducts,
+        promotions,
+      }),
+    [
+      customerInsights,
+      promotions,
+      reportMarginValue,
+      sessionClock,
+      visibleAuditEvents,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleProducts,
+    ],
+  );
+  const channelCostCenterReport = useMemo<ChannelCostCenterReport>(
+    () =>
+      buildChannelCostCenterReport({
+        auditEvents: visibleAuditEvents,
+        campaignAttributionReport,
+        claims: visibleOrderClaims,
+        customerInsights,
+        fallbackMargin: reportMarginValue,
+        now: sessionClock,
+        orders: visibleOrders,
+        paymentReconciliationReport,
+        products: visibleProducts,
+      }),
+    [
+      campaignAttributionReport,
+      customerInsights,
+      paymentReconciliationReport,
+      reportMarginValue,
+      sessionClock,
+      visibleAuditEvents,
+      visibleOrderClaims,
+      visibleOrders,
+      visibleProducts,
+    ],
+  );
 
-    return customerInsights.filter((customer) => {
-      const matchesSegment = customerSegmentFilter === 'all'
-        ? true
-        : customerSegmentFilter === 'recordatorio'
-          ? customer.daysSinceLastOrder >= 21
-          : customer.tags.includes(customerSegmentFilter);
-      const searchText = normalizeCustomerCrmText([
-        customer.address,
-        customer.campaignReason,
-        customer.favoriteProducts.map((product) => product.name).join(' '),
-        customer.frequencyLabel,
-        customer.loyalty.automaticCoupon?.code ?? '',
-        customer.loyalty.benefits.join(' '),
-        customer.loyalty.birthdayPromotion?.code ?? '',
-        customer.loyalty.level,
-        customer.loyalty.referralCode,
-        customer.name,
-        customer.note ?? '',
-        customer.phone,
-        customer.reminderLabel,
-        customer.tags.join(' '),
-      ].join(' '));
-      const matchesQuery =
-        !query ||
-        searchText.includes(query);
-
-      return matchesSegment && matchesQuery;
-    });
-  }, [customerInsights, customerSearchTerm, customerSegmentFilter]);
-
-  const generateReportSnapshot = () => {
-    const nextSnapshot = buildAdminReportSnapshot({
-      endDate: reportEndDate,
-      expenses: operatingExpenses,
-      fallbackMargin: reportMarginValue,
-      now: sessionClock,
-      orders,
-      products,
-      purchases: purchaseEntries,
-      startDate: reportStartDate,
-    });
-
-    const safeSnapshot = createPrivacySafeAdminReportSnapshot(nextSnapshot);
-
-    setReportSnapshot(safeSnapshot);
-    setReportGeneratedAt(new Date().toISOString());
-    return safeSnapshot;
-  };
+  const adminDomainStores = useMemo<AdminDomainStores>(() => ({
+    backup: {
+      backupCount: backupRecords.length,
+    },
+    customers: {
+      insightCount: customerInsights.length,
+      profileCount: Object.keys(customerProfiles).length,
+      visibleCount: filteredCustomers.length,
+    },
+    finance: {
+      cashClosureCount: visibleCashClosures.length,
+      expenseCount: visibleOperatingExpenses.length,
+      hasOpenShift: Boolean(activeCashShift),
+      purchaseCount: visiblePurchaseEntries.length,
+    },
+    ops: {
+      activeTab,
+      alertCount: operationalAlerts.length,
+      notificationCount: operationalNotifications.length,
+      realtimeStatus,
+    },
+    orders: {
+      activeCount: visibleOrders.filter((order) => order.status !== 'cancelled' && order.status !== 'delivered').length,
+      delayedCount: delayedOrders.length,
+      filteredCount: filteredOrders.length,
+      totalCount: orders.length,
+      visibleCount: visibleOrders.length,
+    },
+    products: {
+      criticalStockCount: criticalStockProducts.length,
+      filteredCount: filteredProducts.length,
+      lowStockCount: lowStockProducts.length,
+      totalCount: products.length,
+      visibleCount: visibleProducts.length,
+    },
+    reports: {
+      appErrorCount: appErrorEvents.length,
+      auditEventCount: visibleAuditEvents.length,
+      snapshotCount: reportSnapshots.length,
+    },
+    sync: {
+      eventCount: syncEvents.length,
+      failedOrConflictCount: outboxEntries.filter((entry) => entry.status === 'failed' || entry.status === 'conflict').length,
+      outboxCount: outboxEntries.length,
+    },
+    team: {
+      permissionOverrideCount: adminPermissionOverrides.length,
+      presenceCount: adminPresences.length,
+      visibleMemberCount: visibleTeamMembers.length,
+    },
+  }), [
+    activeCashShift,
+    activeTab,
+    adminPermissionOverrides.length,
+    adminPresences.length,
+    appErrorEvents.length,
+    backupRecords.length,
+    criticalStockProducts.length,
+    customerInsights.length,
+    customerProfiles,
+    delayedOrders.length,
+    filteredCustomers.length,
+    filteredOrders.length,
+    filteredProducts.length,
+    lowStockProducts.length,
+    operationalAlerts.length,
+    operationalNotifications.length,
+    orders.length,
+    outboxEntries,
+    products.length,
+    realtimeStatus,
+    reportSnapshots.length,
+    syncEvents.length,
+    visibleAuditEvents.length,
+    visibleCashClosures.length,
+    visibleOperatingExpenses.length,
+    visibleOrders,
+    visibleProducts.length,
+    visiblePurchaseEntries.length,
+    visibleTeamMembers.length,
+  ]);
 
   const {
     exportAccountingCsv,
     exportCashClosuresCsv,
+    exportDigitalPaymentLedgerCsv,
+    exportExecutiveBiCsv,
     exportReport,
+    exportSunatComplianceCsv,
     exportSyncDiagnostics,
   } = useAdminExports({
     accountingMonthlyReport,
-    cashClosures,
+    cashClosures: visibleCashClosures,
+    digitalPaymentLedgerReport,
+    executiveBiReport,
     generateReportSnapshot,
     onRecordAudit: recordAdminAudit,
-    operatingExpenses,
+    operatingExpenses: visibleOperatingExpenses,
     reportEndDate,
     reportMarginValue,
     reportSnapshot,
     reportStartDate,
+    selectedStoreLabel,
+    sunatComplianceReport,
     syncDiagnostics,
   });
 
@@ -991,48 +2847,6 @@ export default function AdminApp() {
     }
 
     Alert.alert('Credenciales incorrectas', `Intentos restantes: ${nextStatus.attemptsLeft}.`);
-  };
-
-  const requestStrongConfirmation = (request: StrongConfirmationRequest) => {
-    setStrongConfirmationInput('');
-    setStrongConfirmation(request);
-  };
-
-  const closeStrongConfirmation = () => {
-    setStrongConfirmation(null);
-    setStrongConfirmationInput('');
-  };
-
-  const confirmStrongAction = async () => {
-    if (!strongConfirmation) {
-      return;
-    }
-
-    if (!isStrongConfirmationMatch(strongConfirmationInput, strongConfirmation.phrase)) {
-      Alert.alert('Confirmacion requerida', `Escribe exactamente: ${strongConfirmation.phrase}`);
-      return;
-    }
-
-    try {
-      await strongConfirmation.onConfirm();
-      await recordAdminAudit(
-        `${strongConfirmation.action}_confirmed`,
-        strongConfirmation.entityType,
-        strongConfirmation.entityId,
-        strongConfirmation.detail,
-        'high',
-      );
-      closeStrongConfirmation();
-    } catch (error) {
-      await recordAdminError(error, {
-        action: `${strongConfirmation.action}_failed`,
-        entityId: strongConfirmation.entityId,
-        entityType: strongConfirmation.entityType,
-        screen: activeTab,
-        severity: 'error',
-      });
-      Alert.alert('No se pudo completar', 'Intenta nuevamente o revisa la conexion.');
-    }
   };
 
   const handleLogin = async () => {
@@ -1109,6 +2923,7 @@ export default function AdminApp() {
           email: 'Modo local',
           mode: 'local',
           role: 'owner',
+          storeId: DEFAULT_STORE_ID,
         };
         await saveLocalAdminSession(localSession);
         await clearLoginLockState();
@@ -1183,7 +2998,7 @@ export default function AdminApp() {
         Alert.alert('Sesion bloqueada', 'Se cerro automaticamente por inactividad. Vuelve a iniciar sesion.');
       })
       .catch(() => undefined);
-  }, [adminSession?.email, inactivityStatus.isLocked, isLoggedIn, lastAdminActivityAt]);
+  }, [adminSession?.email, inactivityStatus.isLocked, isLoggedIn, lastAdminActivityAt, recordAdminAudit]);
 
   const handlePasswordReset = async () => {
     if (!authEmail.trim()) {
@@ -1265,7 +3080,7 @@ export default function AdminApp() {
         severity: 'warning',
       }),
     );
-  }, [activeTab, backupRecords, canManageBackups, ensureDailyAutomaticBackup, isLoading, isLoggedIn]);
+  }, [activeTab, backupRecords, canManageBackups, ensureDailyAutomaticBackup, isLoading, isLoggedIn, recordAdminError]);
 
   const {
     adjustStock,
@@ -1273,8 +3088,11 @@ export default function AdminApp() {
     applyBulkRestock,
     exportProductsCsv,
     importProductsCsv,
-    openProductModal,
+    isUploadingProductImage,
+    openProductModal: openProductModalBase,
+    pickProductImage,
     removeProduct,
+    restoreProduct,
     saveProductDraft,
     toggleProductActive,
     toggleProductSelection,
@@ -1288,10 +3106,13 @@ export default function AdminApp() {
     canEditProductStock,
     canEditProductVisibility,
     canExportProducts,
+    currentAdminEmail: adminSession?.email,
+    currentStoreId: effectiveStoreId,
     onRecordAudit: recordAdminAudit,
     persistBackupRecord,
     productCsvDraft,
     productDraft,
+    productExportRows: visibleProducts,
     products,
     requestStrongConfirmation,
     selectedProductIds,
@@ -1301,8 +3122,98 @@ export default function AdminApp() {
     setSelectedProductIds,
     setStockMovements,
   });
+  const productDraftLock = useMemo(
+    () =>
+      productDraft?.id
+        ? findActiveRecordLock({
+            entityId: productDraft.id,
+            entityType: 'product',
+            locks: adminRecordLocks,
+            now: sessionClock,
+          })
+        : null,
+    [adminRecordLocks, productDraft?.id, sessionClock],
+  );
+  const productDraftLockWarning = useMemo(
+    () =>
+      getRecordLockWarning({
+        currentAdminEmail: adminSession?.email,
+        lock: productDraftLock,
+        now: sessionClock,
+      }),
+    [adminSession?.email, productDraftLock, sessionClock],
+  );
+  const releaseActiveProductLock = useCallback(async () => {
+    if (!activeProductLock) {
+      return;
+    }
 
-  const canManagePurchases = canRoleAccessTab(adminRole, 'purchases');
+    const nextLocks = await releaseAdminRecordLock({
+      adminEmail: adminSession?.email,
+      entityId: activeProductLock.entityId,
+      entityType: activeProductLock.entityType,
+    });
+
+    setAdminRecordLocks(nextLocks);
+    setActiveProductLock(null);
+  }, [activeProductLock, adminSession?.email]);
+  const openProductModal = useCallback(async (product?: Product) => {
+    if (product?.id) {
+      const lock = createAdminRecordLock({
+        adminEmail: adminSession?.email ?? 'admin-local',
+        adminName: adminSession?.email,
+        deviceId: adminDeviceId || undefined,
+        entityId: product.id,
+        entityLabel: product.name,
+        entityType: 'product',
+        sessionId: adminSession?.sessionId,
+        storeId: product.storeId ?? effectiveStoreId,
+        ttlMs: activeAdminRemoteConfig.alertRules.staleLockMinutes * 60 * 1000,
+      });
+      const result = await acquireAdminRecordLock({
+        currentAdminEmail: adminSession?.email,
+        lock,
+      });
+
+      setAdminRecordLocks(result.locks);
+
+      if (!result.acquired) {
+        Alert.alert(
+          'Producto en edicion',
+          getRecordLockWarning({
+            currentAdminEmail: adminSession?.email,
+            lock: result.lock,
+            now: sessionClock,
+          }) ?? 'Otro admin esta editando este registro.',
+        );
+        return;
+      }
+
+      setActiveProductLock(result.lock ?? lock);
+    }
+
+    openProductModalBase(product);
+  }, [
+    activeAdminRemoteConfig.alertRules.staleLockMinutes,
+    adminDeviceId,
+    adminSession?.email,
+    adminSession?.sessionId,
+    effectiveStoreId,
+    openProductModalBase,
+    sessionClock,
+  ]);
+  const closeProductModal = useCallback(() => {
+    setProductDraft(null);
+    releaseActiveProductLock().catch(() => undefined);
+  }, [releaseActiveProductLock]);
+
+  useEffect(() => {
+    if (!productDraft && activeProductLock) {
+      releaseActiveProductLock().catch(() => undefined);
+    }
+  }, [activeProductLock, productDraft, releaseActiveProductLock]);
+
+  const canManagePurchases = canAccessTab('purchases');
 
   const selectPurchaseProduct = (productId: string) => {
     const product = products.find((item) => item.id === productId);
@@ -1340,6 +3251,8 @@ export default function AdminApp() {
 
     const quantity = Number.parseInt(purchaseDraft.quantity, 10);
     const unitCost = Number(purchaseDraft.unitCost);
+    const paidAmount = Number(purchaseDraft.paidAmount);
+    const paidAmountValue = purchaseDraft.paidAmount.trim() ? paidAmount : undefined;
 
     if (purchaseDraft.quantity.trim() && (Number.isNaN(quantity) || quantity <= 0)) {
       Alert.alert('Cantidad invalida', 'Ingresa una cantidad mayor a cero.');
@@ -1351,9 +3264,26 @@ export default function AdminApp() {
       return null;
     }
 
+    if (purchaseDraft.paidAmount.trim() && (Number.isNaN(paidAmount) || paidAmount < 0)) {
+      Alert.alert('Pago invalido', 'Ingresa un pago parcial valido o deja el campo vacio.');
+      return null;
+    }
+
+    if (
+      purchaseDraft.paidAmount.trim() &&
+      purchaseDraft.quantity.trim() &&
+      purchaseDraft.unitCost.trim() &&
+      paidAmount > quantity * unitCost
+    ) {
+      Alert.alert('Pago mayor a la compra', 'El pago parcial no puede superar el monto total de la orden.');
+      return null;
+    }
+
     const commonInput = {
       expectedAt: purchaseDraft.expectedAt,
       note: purchaseDraft.note,
+      paidAmount: paidAmountValue,
+      paymentNote: purchaseDraft.paymentNote,
       product,
       quantity: Number.isNaN(quantity) ? undefined : quantity,
       supplierName: purchaseDraft.supplierName,
@@ -1406,6 +3336,7 @@ export default function AdminApp() {
         quantity: receivedEntry.quantity,
         previousStock: product.stock,
         nextStock: nextProduct.stock,
+        storeId: normalizeStoreId(product.storeId),
         type: 'entry',
         reason: `Compra recibida ${receivedEntry.supplierName}`,
       },
@@ -1414,6 +3345,9 @@ export default function AdminApp() {
 
     setStockMovements((current) => [movement, ...current].slice(0, 80));
     await savePurchaseEntry(receivedEntry);
+    await saveInventoryLot(createInventoryLotFromPurchase(receivedEntry, {
+      receivedBy: adminSession?.email,
+    })).catch(() => undefined);
     await refreshPurchaseEntries();
     await recordAdminAudit(
       'purchase_received',
@@ -1424,6 +3358,7 @@ export default function AdminApp() {
       {
         purchase_id: receivedEntry.id,
         previous_unit_cost: receivedEntry.previousUnitCost ?? null,
+        storeId: normalizeStoreId(product.storeId),
         unit_cost: receivedEntry.unitCost,
       },
     );
@@ -1451,6 +3386,65 @@ export default function AdminApp() {
       entry.productId,
       `${entry.productName}: ${entry.quantity} pendiente con ${entry.supplierName}`,
     );
+  };
+
+  const approvePurchaseRecommendation = async (decision: OwnerReplenishmentDecision) => {
+    if (!canManagePurchases) {
+      Alert.alert('Accion no permitida', 'Tu rol no puede aprobar compras.');
+      return;
+    }
+
+    const product = products.find((item) => item.id === decision.productId);
+
+    if (!product) {
+      Alert.alert('Producto no encontrado', 'No se puede aprobar una compra sin producto asociado.');
+      return;
+    }
+
+    if (decision.suggestedQuantity <= 0) {
+      Alert.alert('Cantidad invalida', 'La recomendacion no tiene unidades sugeridas.');
+      return;
+    }
+
+    const unitCost = decision.cashCommitment > 0
+      ? decision.cashCommitment / decision.suggestedQuantity
+      : product.cost ?? 0;
+    const entry: PurchaseEntry = {
+      ...createPendingPurchaseOrder({
+        createdAt: new Date().toISOString(),
+        note: `Aprobado desde recomendador: ${decision.recommendation}`,
+        product,
+        quantity: decision.suggestedQuantity,
+        supplierName: decision.supplierName,
+        unitCost,
+      }),
+      approvalStatus: 'approved',
+      approvedAt: new Date().toISOString(),
+      approvedBy: adminSession?.email ?? 'owner',
+    };
+
+    await savePurchaseEntry(entry);
+    await refreshPurchaseEntries();
+    setSelectedPurchaseProductId(entry.productId);
+    setPurchaseDraft((current) => ({
+      ...emptyPurchaseDraft,
+      productId: current.productId || entry.productId,
+      supplierName: entry.supplierName,
+      unitCost: String(entry.unitCost),
+    }));
+    await recordAdminAudit(
+      'purchase_recommendation_approved',
+      'stock',
+      entry.productId,
+      `${entry.productName}: ${entry.quantity} aprobado con ${entry.supplierName}`,
+      'normal',
+      {
+        approved_by: entry.approvedBy ?? 'owner',
+        cash_commitment: decision.cashCommitment,
+        recommendation_status: decision.status,
+      },
+    );
+    Alert.alert('Compra aprobada', `${entry.productName} quedo como orden pendiente para recibir.`);
   };
 
   const receiveDraftPurchase = async () => {
@@ -1481,6 +3475,7 @@ export default function AdminApp() {
   };
 
   const {
+    advanceReturnRefundWorkflow,
     assignOrderCourier,
     changeOrderClaimStatus,
     contactOrderCustomer,
@@ -1514,64 +3509,14 @@ export default function AdminApp() {
     setStockMovements,
   });
 
-  const openOperationalAlert = (alert: OperationalAlert) => {
-    if (alert.kind === 'stock' || alert.kind === 'stock_critical') {
-      setProductFilter('low');
-      setSelectedCategoryId('all');
-      setActiveTab('products');
-      return;
-    }
-
-    if (alert.kind === 'outbox' || alert.kind === 'sync' || alert.kind === 'cash_difference') {
-      setActiveTab('dashboard');
-      return;
-    }
-
-    if (alert.kind === 'cash') {
-      setCourierFilter('all');
-      setOrderFilter('active');
-      setPaymentFilter('Efectivo');
-      setActiveTab('orders');
-      return;
-    }
-
-    if (alert.kind === 'delayed') {
-      setCourierFilter('all');
-      setPaymentFilter('all');
-      setOrderFilter('delayed');
-      setActiveTab('orders');
-      return;
-    }
-
-    if (alert.kind === 'pending') {
-      setCourierFilter('all');
-      setPaymentFilter('all');
-      setOrderFilter('pending');
-      setActiveTab('orders');
-      return;
-    }
-
-    if (alert.kind === 'ready_unassigned') {
-      setCourierFilter('unassigned');
-      setPaymentFilter('all');
-      setOrderFilter('ready');
-      setActiveTab('orders');
-      return;
-    }
-
-    if (alert.kind === 'ready') {
-      setCourierFilter('all');
-      setPaymentFilter('all');
-      setOrderFilter('ready');
-      setActiveTab('orders');
-      return;
-    }
-
-    setCourierFilter('all');
-    setPaymentFilter('all');
-    setOrderFilter('active');
-    setActiveTab('orders');
-  };
+  const { openOperationalAlert } = useAdminActionBus({
+    setActiveTab,
+    setCourierFilter,
+    setOrderFilter,
+    setPaymentFilter,
+    setProductFilter,
+    setSelectedCategoryId,
+  });
 
   const contactCustomer = async (customer: CustomerInsight) => {
     const phone = customer.phone.startsWith('51') ? customer.phone : `51${customer.phone}`;
@@ -1775,12 +3720,7 @@ export default function AdminApp() {
     setPromotions,
   });
 
-  const updateProfitMargin = async (value: string) => {
-    setProfitMargin(value);
-    await AsyncStorage.setItem(ADMIN_REPORT_MARGIN_KEY, value);
-  };
-
-  const upsertTeamMember = async (email: string, role: AdminRole) => {
+  const upsertTeamMember = async (email: string, role: AdminRole, storeId = teamDraftStoreId) => {
     if (!canManageTeam) {
       Alert.alert('Accion no permitida', 'Tu rol no puede gestionar el equipo.');
       return;
@@ -1788,6 +3728,7 @@ export default function AdminApp() {
 
     const normalizedEmail = email.trim().toLowerCase();
     const currentMember = teamMembers.find((member) => member.email === normalizedEmail);
+    const normalizedStoreId = normalizeStoreId(storeId || currentMember?.storeId || DEFAULT_STORE_ID);
     const ownerCount = teamMembers.filter((member) => member.role === 'owner').length;
 
     if (!normalizedEmail.includes('@') || normalizedEmail.length < 6) {
@@ -1807,7 +3748,7 @@ export default function AdminApp() {
 
     const saveTeamMember = async () => {
       try {
-        const savedMember = await saveAdminTeamMember(normalizedEmail, role);
+        const savedMember = await saveAdminTeamMember(normalizedEmail, role, normalizedStoreId);
         setTeamMembers((current) => {
           const nextMembers = current.some((member) => member.email === savedMember.email)
             ? current.map((member) => (member.email === savedMember.email ? savedMember : member))
@@ -1820,11 +3761,13 @@ export default function AdminApp() {
           currentMember ? 'admin_user_updated' : 'admin_user_created',
           'admin_user',
           savedMember.email,
-          roleLabels[savedMember.role],
+          `${roleLabels[savedMember.role]} - ${formatStoreScopeLabel(savedMember.storeId ?? DEFAULT_STORE_ID)}`,
           currentMember && currentMember.role !== savedMember.role ? 'high' : 'normal',
+          { storeId: normalizeStoreId(savedMember.storeId) },
         );
         setTeamDraftEmail('');
         setTeamDraftRole('seller');
+        setTeamDraftStoreId(DEFAULT_STORE_ID);
       } catch (error) {
         await recordAdminError(error, {
           action: currentMember ? 'admin_user_update_failed' : 'admin_user_create_failed',
@@ -1838,15 +3781,27 @@ export default function AdminApp() {
     };
 
     if (currentMember && currentMember.role !== role) {
+      const roleApproval = buildCriticalApprovalRequirement({
+        action: 'admin_role_change',
+        currentLabel: roleLabels[currentMember.role],
+        nextLabel: roleLabels[role],
+        targetLabel: normalizedEmail,
+      });
+
       requestStrongConfirmation({
         action: 'change_admin_role',
-        detail: `${normalizedEmail}: ${roleLabels[currentMember.role]} -> ${roleLabels[role]}`,
+        approvalRequirement: roleApproval,
+        detail: `${roleApproval.detail} (${formatStoreScopeLabel(normalizedStoreId)})`,
         entityId: normalizedEmail,
         entityType: 'admin_user',
-        message: 'Cambiar el rol modifica los permisos del panel para este usuario.',
+        message: roleApproval.message,
+        minimumReasonLength: roleApproval.minimumReasonLength,
         onConfirm: saveTeamMember,
         phrase: buildStrongConfirmationPhrase('change_admin_role', normalizedEmail),
-        title: 'Cambiar rol admin',
+        reasonLabel: 'Motivo del cambio de rol',
+        reasonRequired: roleApproval.requiresReason,
+        requiresOwnerApproval: roleApproval.requiresOwner,
+        title: roleApproval.title,
       });
       return;
     }
@@ -1878,6 +3833,7 @@ export default function AdminApp() {
       entityId: member.email,
       entityType: 'admin_user',
       message: 'Este usuario perdera acceso al panel administrador.',
+      minimumReasonLength: 12,
       onConfirm: async () => {
         try {
           await deleteAdminTeamMember(member.email);
@@ -1895,6 +3851,9 @@ export default function AdminApp() {
         }
       },
       phrase: buildStrongConfirmationPhrase('remove_admin_user', member.email),
+      reasonLabel: 'Motivo para quitar acceso',
+      reasonRequired: true,
+      requiresOwnerApproval: true,
       title: 'Quitar acceso admin',
     });
   };
@@ -1920,33 +3879,51 @@ export default function AdminApp() {
   );
 
   const requestCloseCashDay = () => {
-    if (!canManageCash) {
-      Alert.alert('Accion no permitida', 'Tu rol no puede cerrar caja.');
+    if (!canManageScopedCash) {
+      Alert.alert(
+        'Accion no permitida',
+        isGlobalStoreScope ? 'Selecciona una sucursal especifica para cerrar caja.' : 'Tu rol no puede cerrar caja.',
+      );
       return;
     }
 
+    const cashDifferenceApproval = Math.abs(cashClosurePreview.difference) >= 0.01
+      ? buildCriticalApprovalRequirement({
+          action: 'cash_close_difference',
+          difference: cashClosurePreview.difference,
+          targetLabel: cashClosurePreview.businessDate,
+        })
+      : null;
+
     requestStrongConfirmation({
       action: 'close_cash_day',
-      detail: `${cashClosurePreview.businessDate} - esperado ${formatCurrency(cashClosurePreview.expectedTotal)}`,
+      approvalRequirement: cashDifferenceApproval ?? undefined,
+      detail: cashDifferenceApproval?.detail ?? `${cashClosurePreview.businessDate} - esperado ${formatCurrency(cashClosurePreview.expectedTotal)}`,
       entityId: cashClosurePreview.businessDate,
       entityType: 'report',
-      message: 'El cierre bloquea la caja del dia y deja una huella en la bitacora critica.',
+      message: cashDifferenceApproval?.message ?? 'El cierre bloquea la caja del dia y deja una huella en la bitacora critica.',
+      minimumReasonLength: cashDifferenceApproval?.minimumReasonLength,
       onConfirm: closeCashDay,
       phrase: buildStrongConfirmationPhrase('close_cash_day', cashClosurePreview.businessDate),
-      title: 'Cerrar caja diaria',
+      reasonLabel: cashDifferenceApproval ? 'Motivo de diferencia' : undefined,
+      reasonRequired: cashDifferenceApproval?.requiresReason,
+      requiresRemote: true,
+      requiresOwnerApproval: cashDifferenceApproval?.requiresOwner,
+      title: cashDifferenceApproval?.title ?? 'Cerrar caja diaria',
     });
   };
 
   const dashboardModuleProps = {
     adminRole,
-    auditEvents,
+    auditEvents: visibleAuditEvents,
     activeCashShift,
     accountingMonthlyReport,
-    canManageCash,
+    businessHealthScoreReport,
+    canManageCash: canManageScopedCash,
     cashCloseNote,
     cashCloseStats,
     cashClosurePreview,
-    cashClosures,
+    cashClosures: visibleCashClosures,
     cashCountDraft,
     cashDifferenceReason,
     expenseDraft,
@@ -1957,11 +3934,24 @@ export default function AdminApp() {
     contactOrderCustomer,
     criticalStockProducts,
     dashboardStats,
+    dailyEmergencyModeReport,
+    dangerousDiscountControlReport,
+    decisionCashProjectionReport,
+    dependencyRiskReport,
+    demandForecastReport,
     delayedOrders,
+    courierMembers,
+    customerInsights,
     exportAccountingCsv,
     exportCashClosuresCsv,
     exportSyncDiagnostics,
+    deceptiveProductsReport,
+    dormantProductsReport,
     handleOutboxConflictResolution,
+    hiddenLossCenterReport,
+    adminPresenceCenter,
+    adminRemoteConfigSummary,
+    internalNotificationCenter,
     isClosingCash,
     isSavingExpense,
     isOpeningCashShift,
@@ -1972,24 +3962,57 @@ export default function AdminApp() {
     stockRiskProducts,
     openOperationalAlert,
     openProductModal,
+    ownerDailyAssistantReport,
+    ownerWeeklySummaryReport,
+    offlineFirstReport,
+    inventoryBatchExpiryReport,
+    likelyReorderCustomerReport,
+    lossShrinkageReport,
     operationalAlerts,
+    operationalAnomalyReport,
+    operationalEventLedgerReport,
+    actionComplianceReport,
+    postMortemReport,
     operationalAlertAcknowledgements: operationalHealthRemoteSnapshot.operationalAlertAcknowledgements,
     operationalAlertHistory,
+    operationalComplianceMonitorReport,
+    operationalDecisionSimulationReport,
     operationalHealthSummary,
     operationalHealthRuns: operationalHealthRemoteSnapshot.operationalHealthRuns,
     operationalIncidentCenter,
+    operationsCommandCenter,
     operationalNotifications,
+    operationalSlaReport,
+    operationalTasksReport,
+    ownerDecisionBookReport,
     operationalQueue,
-    orders,
+    orderClaims: visibleOrderClaims,
+    orderPreparationByOrderId,
+    orderStatusHistoryByOrderId,
+    multiStoreOperationsReport,
+    orders: visibleOrders,
     outboxEntries,
     paymentReconciliationReport,
+    pendingDecisionCenterReport,
     paymentSummary,
-    products,
+    productMarginHistoryReport,
+    productTrafficLightReport,
+    profitableComboSuggestionReport,
+    promotionResultControlReport,
+    recurringClaimsReport,
+    riskyOrderDetectorReport,
+    products: visibleProducts,
+    purchaseEntries: visiblePurchaseEntries,
+    projectedCashFlowReport,
+    reportSnapshotHistory,
+    smartDayCloseReport,
     privacyRetentionPolicy: DEFAULT_PRIVACY_RETENTION_POLICY,
     privacyRetentionSummary,
     realtimeStatus,
+    roleOperationsReport,
     resolvingOutboxId,
     openCashShift,
+    onCreateReportSnapshot: createReportSnapshotNow,
     onRefreshOperationalHealth: refreshOperationalHealth,
     onSaveOperationalAlertStatus: saveOperationalAlertStatus,
     onSendExternalNotification: sendNotificationExternal,
@@ -2007,21 +4030,37 @@ export default function AdminApp() {
     setOrderFilter,
     setOrderSearchTerm,
     setPaymentFilter,
+    setCustomerSearchTerm,
     setProductFilter,
     setProductSearchTerm,
     setSelectedCategoryId,
     sendingExternalAlertId,
+    sensitiveChangeAuditReport,
     sortedOrders,
+    smartPricingControlReport,
+    staffPlanningReport,
+    storeRiskMapReport,
+    supplierEarlyWarningReport,
+    supplierProductComparatorReport,
+    teamActionRankingReport,
     statusCounts,
-    stockMovements,
+    stockMovements: visibleStockMovements,
+    stockoutPredictionReport,
     syncDiagnostics,
     syncEvents,
+    todayActionCenterReport,
     topProducts,
+    tomorrowAgendaReport,
+    trappedCashMapReport,
+    unifiedAccountingLedgerReport,
     updateOrderStatus,
+    vipCustomerPanelReport,
+    weeklyCashPredictionReport,
   } satisfies DashboardModuleProps;
 
   const productsModuleProps = {
     adjustStock,
+    advancedInventoryReport,
     adminCategories,
     applyBulkProductVisibility,
     applyBulkRestock,
@@ -2032,6 +4071,8 @@ export default function AdminApp() {
     canExportProducts,
     canManageCatalog,
     cashCloseStats,
+    catalogQualityReport,
+    competitivePricingReport,
     categoryCounts,
     dashboardStats,
     delayedOrders,
@@ -2039,20 +4080,26 @@ export default function AdminApp() {
     filteredOrders,
     filteredProducts,
     importProductsCsv,
+    inventoryBatchExpiryReport,
     inventoryReconciliation,
     isReconcilingInventory,
     lowStockProducts,
     openProductModal,
-    orders,
+    optimalAssortmentReport,
+    orders: visibleOrders,
     paginatedProducts,
+    pricingGuardReport,
+    productCategoryProfitabilityReport,
     productCsvDraft,
     productFilter,
-    products,
+    products: visibleProducts,
     productSearchTerm,
     productSort,
     refreshInventoryReconciliation,
-    remoteProductSnapshots,
+    remoteProductSnapshots: visibleRemoteProductSnapshots,
     removeProduct,
+    restoreProduct,
+    salesCatalogHealthReport,
     selectedCategoryId,
     selectedProductIds,
     setOrderFilter,
@@ -2072,18 +4119,26 @@ export default function AdminApp() {
   const purchasesModuleProps = {
     canManagePurchases,
     draft: purchaseDraft,
-    entries: purchaseEntries,
+    entries: visiblePurchaseEntries,
+    intelligentPurchasingReport,
     onChangeDraft: updatePurchaseDraft,
     onCreatePending: createPendingPurchase,
     onReceiveDraft: receiveDraftPurchase,
     onReceiveEntry: receivePendingPurchase,
+    onApproveRecommendation: approvePurchaseRecommendation,
     onSelectProduct: selectPurchaseProduct,
-    products,
+    ownerReplenishmentReport,
+    products: visibleProducts,
+    procureToPayReport,
+    smartPurchasePlan,
+    supplier360Report,
+    supplierPayableReport,
     selectedProductId: selectedPurchaseProductId,
   } satisfies PurchasesModuleProps;
 
   const ordersModuleProps = {
     adminRole,
+    advanceReturnRefundWorkflow,
     assignOrderCourier,
     cashCloseStats,
     contactOrderCustomer,
@@ -2105,11 +4160,12 @@ export default function AdminApp() {
     orderLifecycle,
     orderPaymentHistoryByOrderId,
     orderClaimSummary,
-    orderClaims,
+    orderClaims: visibleOrderClaims,
     orderClaimsByOrderId: groupedOrderClaimsByOrderId,
     orderPreparationByOrderId,
+    advancedOrderQualityReport,
     preparationQualityReport,
-    orders,
+    orders: visibleOrders,
     orderSearchTerm,
     orderStatusHistoryByOrderId,
     orderStockMovementsByOrderId,
@@ -2117,10 +4173,14 @@ export default function AdminApp() {
     paymentFilter,
     paymentMethods,
     paymentReconciliationReport,
+    pickPackDispatchReport,
     markOrderOnTheWay,
+    returnsRefundsReport,
     recordDeliveryIssue,
     registerOrderClaim,
     saveOrderPreparationChecklist,
+    support360Report,
+    supportCenterReport,
     setCourierFilter,
     setIsLoading,
     setOrderCourierHistory,
@@ -2148,6 +4208,10 @@ export default function AdminApp() {
     customerCrmStats,
     CustomerCard,
     customerInsights,
+    customerLoyaltyActionReport,
+    customerProfitabilityReport,
+    whatsappCampaignAssistantReport,
+    postSaleExperienceReport,
     customerSearchTerm,
     customerSegmentFilter,
     EmptyAdminState,
@@ -2168,7 +4232,7 @@ export default function AdminApp() {
   const reportsModuleProps = {
     AdminField,
     appErrorEvents,
-    auditEvents,
+    auditEvents: visibleAuditEvents,
     AuditTrailPanel,
     BarChart3,
     canViewReports,
@@ -2177,10 +4241,15 @@ export default function AdminApp() {
     DollarSign,
     Download,
     EmptyAdminState,
+    channelCostCenterReport,
+    customerProfitabilityReport,
     exportReport,
+    exportExecutiveBiCsv,
+    exportSunatComplianceCsv,
     formatCurrency,
     formatOrderDate,
-    generateReportSnapshot,
+    generateReportSnapshot: generateReportSnapshotAsync,
+    isGeneratingReport,
     OrderCalendarPanel,
     paymentSummary,
     PaymentSummaryPanel,
@@ -2190,6 +4259,9 @@ export default function AdminApp() {
     reportGeneratedAt,
     ReportProductsPanel,
     reportSnapshot,
+    reportSnapshotSource,
+    executiveBiReport,
+    sunatComplianceReport,
     reportStartDate,
     ScrollView,
     setReportEndDate,
@@ -2202,7 +4274,37 @@ export default function AdminApp() {
     View,
   } satisfies ReportsModuleProps;
 
+  const financialReconciliationModuleProps = {
+    canManagePayments: canUseFinancialReconciliation && (adminRole === 'owner' || adminRole === 'cashier'),
+    canViewFinance: canUseFinancialReconciliation && canAccessTab('finance'),
+    EmptyAdminState,
+    exportDigitalPaymentLedgerCsv,
+    isGlobalStoreScope,
+    advancedReport: advancedFinancialReconciliationReport,
+    ledgerReport: digitalPaymentLedgerReport,
+    ordersById: visibleOrdersById,
+    selectedStoreLabel,
+    styles,
+    updateOrderPaymentStatus,
+  } satisfies FinancialReconciliationModuleProps;
+
   const renderDashboard = () => <DashboardModule {...dashboardModuleProps} />;
+
+  const renderPos = () => (
+    <PosModule
+      activeCashShift={activeCashShift}
+      canSell={canAccessTab('pos')}
+      cashierEmail={adminSession?.email}
+      currentStoreId={effectiveStoreId}
+      orders={visibleOrders}
+      products={visibleProducts}
+      remoteConfig={activeAdminRemoteConfig}
+      setOrders={setOrders}
+      setProducts={setProducts}
+      setStockMovements={setStockMovements}
+      onRecordAudit={recordAdminAudit}
+    />
+  );
 
   const renderProducts = () => <ProductsContainer {...productsModuleProps} />;
 
@@ -2215,15 +4317,19 @@ export default function AdminApp() {
   const renderPromotions = () => (
     <PromotionsModule
       AdminField={AdminField}
+      advancedPromotionReport={advancedPromotionReport}
       adminCategories={adminCategories}
-      canManagePromotions={canManagePromotions}
+      canManagePromotions={canUseAdvancedPromotions}
       categoryDraft={categoryDraft}
       comboDraft={comboDraft}
       customerMarketingSummaries={customerMarketingSummaries}
       EmptyAdminState={EmptyAdminState}
       loading={<AdminLoadingState />}
       openSegmentCampaign={openSegmentCampaign}
-      products={products}
+      campaignAttributionReport={campaignAttributionReport}
+      products={visibleProducts}
+      promotionExperimentReport={promotionExperimentReport}
+      promotionMarginGuard={promotionMarginGuard}
       promotions={promotions}
       removeCategory={removeCategory}
       removeCombo={removeCombo}
@@ -2248,16 +4354,23 @@ export default function AdminApp() {
   const renderTeam = () => (
     <TeamModule
       AdminField={AdminField}
+      approvalRequests={approvalRequests}
       canManageTeam={canManageTeam}
       currentAdminEmail={adminSession?.email}
       EmptyAdminState={EmptyAdminState}
+      goalsBonusesReport={goalsBonusesReport}
       removeTeamMember={removeTeamMember}
+      resolveApprovalRequest={resolveApprovalRequest}
+      securityGovernanceReport={adminSecurityGovernanceReport}
       setTeamDraftEmail={setTeamDraftEmail}
       setTeamDraftRole={setTeamDraftRole}
+      setTeamDraftStoreId={setTeamDraftStoreId}
       styles={styles}
+      storeOptions={storeOptions}
       teamDraftEmail={teamDraftEmail}
       teamDraftRole={teamDraftRole}
-      teamMembers={teamMembers}
+      teamDraftStoreId={teamDraftStoreId}
+      teamMembers={visibleTeamMembers}
       upsertTeamMember={upsertTeamMember}
     />
   );
@@ -2270,7 +4383,7 @@ export default function AdminApp() {
       backupRecoveryDrill={backupRecoveryDrill}
       backupRestorePreview={backupRestorePreview}
       backupValidation={backupValidation}
-      canManageBackups={canManageBackups}
+      canManageBackups={canUseBackupRecoveryDrill}
       cashClosures={cashClosures}
       createRecoveryPoint={createRecoveryPoint}
       customerProfiles={customerProfiles}
@@ -2294,164 +4407,106 @@ export default function AdminApp() {
 
   const renderReports = () => <ReportsModule {...reportsModuleProps} />;
 
+  const renderFinance = () => <FinancialReconciliationModule {...financialReconciliationModuleProps} />;
+
   if (!isLoggedIn) {
     return renderLogin();
   }
 
   return (
-    <SafeAreaView style={styles.safeArea} onTouchStart={markAdminActivity}>
-      <StatusBar style="dark" />
-      <View style={styles.appShell}>
-        <View style={styles.topBar}>
-          <View style={styles.logoMark}>
-            <Store color="#ffffff" size={21} strokeWidth={2.4} />
-          </View>
-          <View style={styles.topCopy}>
-            <Text style={styles.topTitle}>Mayda Admin</Text>
-            <Text numberOfLines={1} style={styles.topSubtitle}>
-              {isLoading
-                ? 'Cargando...'
-                : adminSession?.mode === 'supabase'
-                  ? `${roleLabels[adminRole]}: ${adminSession.email}`
-                  : `Panel local - ${roleLabels[adminRole]}`}
-            </Text>
-            <Text numberOfLines={1} style={[styles.sessionExpiryText, sessionExpiryStatus.isExpired && styles.sessionExpiryTextDanger]}>
-              {sessionExpiryStatus.label} · {inactivityStatus.label}
-            </Text>
-          </View>
-          <Pressable style={styles.logoutButton} onPress={handleLogout}>
-            <Text style={styles.logoutText}>Salir</Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.content}>
-          <AdminModuleHost
-            activeTab={activeTab}
-            isLoading={isLoading}
-            loading={<AdminLoadingState />}
+    <AdminDomainStoresProvider value={adminDomainStores}>
+      <AdminDataProvider
+        value={{
+          activeTab,
+          canUseGlobalStoreScope,
+          effectiveStoreId,
+          isLoading,
+          isGlobalStoreScope,
+          observability: adminObservability,
+          offlineMode: adminOfflineMode,
+          orderCount: visibleOrders.length,
+          outboxCount: outboxEntries.length,
+          productCount: visibleProducts.length,
+          selectedStoreId,
+          setActiveTab,
+          setSelectedStoreId,
+          storeOptions,
+        }}
+      >
+        <AdminSessionProvider
+          value={{
+            adminRole,
+            adminSession,
+            canAccessTab,
+            inactivityLabel: inactivityStatus.label,
+            isLoading,
+            isSessionExpired: sessionExpiryStatus.isExpired,
+            onLogout: handleLogout,
+            sessionExpiryLabel: sessionExpiryStatus.label,
+          }}
+        >
+          <AdminShell
+            markActivity={markAdminActivity}
             renderers={{
               backup: renderBackupCenter,
               customers: renderCustomers,
               dashboard: renderDashboard,
+              finance: renderFinance,
               orders: renderOrders,
+              pos: renderPos,
               products: renderProducts,
               purchases: renderPurchases,
               promotions: renderPromotions,
               reports: renderReports,
               team: renderTeam,
             }}
-          />
-        </View>
+          >
+            <ProductModal
+              canEditPrice={canEditProductPrice}
+              canEditStock={canEditProductStock}
+              canEditVisibility={canEditProductVisibility}
+              categories={adminCategories}
+              draft={productDraft}
+              isUploadingImage={isUploadingProductImage}
+              locked={Boolean(productDraftLockWarning)}
+              lockWarning={productDraftLockWarning}
+              onChange={updateDraft}
+              onClose={closeProductModal}
+              onPickImage={pickProductImage}
+              onSave={saveProductDraft}
+            />
+            <ProductHistoryModal
+              movements={selectedProductHistory.movements}
+              product={selectedProductHistory.product}
+              visible={selectedProductHistoryId !== null}
+              onClose={() => setSelectedProductHistoryId(null)}
+            />
+            <StrongConfirmationModal
+              input={strongConfirmationInput}
+              reason={strongConfirmationReason}
+              request={strongConfirmation}
+              onChangeInput={setStrongConfirmationInput}
+              onChangeReason={setStrongConfirmationReason}
+              onClose={closeStrongConfirmation}
+              onConfirm={confirmStrongAction}
+            />
+          </AdminShell>
+        </AdminSessionProvider>
+      </AdminDataProvider>
+    </AdminDomainStoresProvider>
+  );
+}
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.tabBarScroller}
-          contentContainerStyle={styles.tabBar}
-        >
-          <AdminTabButton
-            active={activeTab === 'dashboard'}
-            icon={<LayoutDashboard color={activeTab === 'dashboard' ? '#ffffff' : '#64748b'} size={17} />}
-            label="Inicio"
-            testID="admin-tab-dashboard"
-            onPress={() => setActiveTab('dashboard')}
-          />
-          {canRoleAccessTab(adminRole, 'products') ? (
-            <AdminTabButton
-              active={activeTab === 'products'}
-              icon={<Package color={activeTab === 'products' ? '#ffffff' : '#64748b'} size={17} />}
-              label="Productos"
-              testID="admin-tab-products"
-              onPress={() => setActiveTab('products')}
-            />
-          ) : null}
-          {canRoleAccessTab(adminRole, 'purchases') ? (
-            <AdminTabButton
-              active={activeTab === 'purchases'}
-              icon={<PackageCheck color={activeTab === 'purchases' ? '#ffffff' : '#64748b'} size={17} />}
-              label="Compras"
-              testID="admin-tab-purchases"
-              onPress={() => setActiveTab('purchases')}
-            />
-          ) : null}
-          <AdminTabButton
-            active={activeTab === 'orders'}
-            icon={<ShoppingBag color={activeTab === 'orders' ? '#ffffff' : '#64748b'} size={17} />}
-            label="Pedidos"
-            testID="admin-tab-orders"
-            onPress={() => setActiveTab('orders')}
-          />
-          {canRoleAccessTab(adminRole, 'customers') ? (
-            <AdminTabButton
-              active={activeTab === 'customers'}
-              icon={<MessageCircle color={activeTab === 'customers' ? '#ffffff' : '#64748b'} size={17} />}
-              label="Clientes"
-              testID="admin-tab-customers"
-              onPress={() => setActiveTab('customers')}
-            />
-          ) : null}
-          {canRoleAccessTab(adminRole, 'promotions') ? (
-            <AdminTabButton
-              active={activeTab === 'promotions'}
-              icon={<Tag color={activeTab === 'promotions' ? '#ffffff' : '#64748b'} size={17} />}
-              label="Promos"
-              testID="admin-tab-promotions"
-              onPress={() => setActiveTab('promotions')}
-            />
-          ) : null}
-          {canRoleAccessTab(adminRole, 'reports') ? (
-            <AdminTabButton
-              active={activeTab === 'reports'}
-              icon={<BarChart3 color={activeTab === 'reports' ? '#ffffff' : '#64748b'} size={17} />}
-              label="Reportes"
-              testID="admin-tab-reports"
-              onPress={() => setActiveTab('reports')}
-            />
-          ) : null}
-          {canRoleAccessTab(adminRole, 'backup') ? (
-            <AdminTabButton
-              active={activeTab === 'backup'}
-              icon={<ReceiptText color={activeTab === 'backup' ? '#ffffff' : '#64748b'} size={17} />}
-              label="Respaldo"
-              testID="admin-tab-backup"
-              onPress={() => setActiveTab('backup')}
-            />
-          ) : null}
-          {canRoleAccessTab(adminRole, 'team') ? (
-            <AdminTabButton
-              active={activeTab === 'team'}
-              icon={<Users color={activeTab === 'team' ? '#ffffff' : '#64748b'} size={17} />}
-              label="Equipo"
-              testID="admin-tab-team"
-              onPress={() => setActiveTab('team')}
-            />
-          ) : null}
-        </ScrollView>
-      </View>
-
-      <ProductModal
-        canEditPrice={canEditProductPrice}
-        canEditStock={canEditProductStock}
-        canEditVisibility={canEditProductVisibility}
-        categories={adminCategories}
-        draft={productDraft}
-        onChange={updateDraft}
-        onClose={() => setProductDraft(null)}
-        onSave={saveProductDraft}
-      />
-      <ProductHistoryModal
-        movements={selectedProductHistory.movements}
-        product={selectedProductHistory.product}
-        visible={selectedProductHistoryId !== null}
-        onClose={() => setSelectedProductHistoryId(null)}
-      />
-      <StrongConfirmationModal
-        input={strongConfirmationInput}
-        request={strongConfirmation}
-        onChangeInput={setStrongConfirmationInput}
-        onClose={closeStrongConfirmation}
-        onConfirm={confirmStrongAction}
-      />
-    </SafeAreaView>
+export default function AdminApp() {
+  return (
+    <AppErrorBoundary
+      appSurface="admin"
+      fallbackMessage="Ya registramos el error para revision. Intenta cargar el panel nuevamente."
+      fallbackTitle="El panel necesita recargarse"
+      screen="admin-root"
+      onError={recordAdminBoundaryError}
+    >
+      <AdminAppContent />
+    </AppErrorBoundary>
   );
 }

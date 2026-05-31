@@ -40,6 +40,41 @@ export type CourierDispatchStatusHistoryEvent = {
   changedAt: string;
   nextStatus: string;
 };
+export type CourierRoutePlanCourier = {
+  email: string;
+  role?: string;
+};
+
+export type CourierWorkloadLine = {
+  activeCount: number;
+  assignedOrderIds: string[];
+  cashToCollect: number;
+  courierEmail: string;
+  deliveredToday: number;
+  onTheWayCount: number;
+  readyCount: number;
+};
+
+export type CourierRoutePlanOrder<Order extends AdminOrder = AdminOrder> = CourierDispatchOrder<Order> & {
+  assignmentReason: string;
+  etaMinutes: number;
+  sequence: number;
+  suggestedCourierEmail?: string;
+};
+
+export type CourierRoutePlanGroup<Order extends AdminOrder = AdminOrder> = Omit<CourierDispatchGroup<Order>, 'orders'> & {
+  orders: Array<CourierRoutePlanOrder<Order>>;
+};
+
+export type CourierRoutePlan<Order extends AdminOrder = AdminOrder> = {
+  courierWorkloads: CourierWorkloadLine[];
+  routes: Array<CourierRoutePlanGroup<Order>>;
+  summary: CourierDispatchSummary & {
+    activeRouteCount: number;
+    assignedReadyCount: number;
+    unassignedReadyCount: number;
+  };
+};
 
 const zoneRankById = new Map(DELIVERY_ZONES.map((zone, index) => [zone.id, index]));
 
@@ -199,5 +234,182 @@ export const buildCourierDispatchSummary = (
       .reduce((total, order) => total + order.total, 0),
     deliveredToday: orders.filter((order) => order.deliveryMethod === 'delivery' && wasDeliveredToday(order)).length,
     pendingDispatch: activeDeliveryOrders.length,
+  };
+};
+
+const isActiveDeliveryOrder = (order: AdminOrder) =>
+  order.deliveryMethod === 'delivery' && !['cancelled', 'delivered'].includes(order.status);
+
+const isOrderDeliveredToday = (
+  order: AdminOrder,
+  now: Date,
+  statusHistoryByOrderId: Record<string, CourierDispatchStatusHistoryEvent[]> = {},
+) => {
+  const statusHistory = statusHistoryByOrderId[order.id] ?? [];
+  const deliveredHistoryEvent = statusHistory.some(
+    (event) => event.nextStatus === 'delivered' && isSameLocalDay(event.changedAt, now),
+  );
+
+  return deliveredHistoryEvent || (order.status === 'delivered' && isSameLocalDay(order.createdAt, now));
+};
+
+const createEmptyCourierWorkload = (courierEmail: string): CourierWorkloadLine => ({
+  activeCount: 0,
+  assignedOrderIds: [],
+  cashToCollect: 0,
+  courierEmail,
+  deliveredToday: 0,
+  onTheWayCount: 0,
+  readyCount: 0,
+});
+
+export const buildCourierWorkloads = (
+  orders: AdminOrder[],
+  couriers: CourierRoutePlanCourier[],
+  now: Date = new Date(),
+  {
+    statusHistoryByOrderId = {},
+  }: {
+    statusHistoryByOrderId?: Record<string, CourierDispatchStatusHistoryEvent[]>;
+  } = {},
+): CourierWorkloadLine[] => {
+  const workloadByEmail = new Map(
+    couriers
+      .filter((courier) => courier.email)
+      .map((courier) => [courier.email, createEmptyCourierWorkload(courier.email)]),
+  );
+
+  orders.forEach((order) => {
+    const courierEmail = order.courierEmail;
+
+    if (!courierEmail || !workloadByEmail.has(courierEmail)) {
+      return;
+    }
+
+    const workload = workloadByEmail.get(courierEmail)!;
+
+    if (isActiveDeliveryOrder(order)) {
+      workload.activeCount += 1;
+      workload.assignedOrderIds.push(order.id);
+
+      if (order.status === 'ready') {
+        workload.readyCount += 1;
+      }
+
+      if (order.estimatedDeliveryAt && order.status === 'ready') {
+        workload.onTheWayCount += 1;
+      }
+
+      if (order.paymentMethod === 'Efectivo') {
+        workload.cashToCollect += order.total;
+      }
+    }
+
+    if (isOrderDeliveredToday(order, now, statusHistoryByOrderId)) {
+      workload.deliveredToday += 1;
+    }
+  });
+
+  return [...workloadByEmail.values()].sort((first, second) => {
+    if (first.activeCount !== second.activeCount) {
+      return first.activeCount - second.activeCount;
+    }
+
+    if (first.readyCount !== second.readyCount) {
+      return first.readyCount - second.readyCount;
+    }
+
+    return first.courierEmail.localeCompare(second.courierEmail);
+  });
+};
+
+export const suggestCourierForOrder = (
+  order: AdminOrder,
+  workloads: CourierWorkloadLine[],
+) => {
+  if (order.courierEmail) {
+    return order.courierEmail;
+  }
+
+  const [bestCourier] = workloads;
+
+  return bestCourier?.courierEmail;
+};
+
+export const buildCourierRoutePlan = <Order extends AdminOrder>({
+  couriers,
+  now = new Date(),
+  orders,
+  statusHistoryByOrderId = {},
+}: {
+  couriers: CourierRoutePlanCourier[];
+  now?: Date;
+  orders: Order[];
+  statusHistoryByOrderId?: Record<string, CourierDispatchStatusHistoryEvent[]>;
+}): CourierRoutePlan<Order> => {
+  const mutableWorkloads = buildCourierWorkloads(orders, couriers, now, { statusHistoryByOrderId });
+  const workloadByEmail = new Map(mutableWorkloads.map((workload) => [workload.courierEmail, workload]));
+  const dispatchGroups = buildCourierDispatchGroups(orders, now);
+  let sequence = 0;
+  const routes = dispatchGroups.map<CourierRoutePlanGroup<Order>>((group) => ({
+    ...group,
+    orders: group.orders.map((dispatchOrder) => {
+      const sortedWorkloads = [...workloadByEmail.values()].sort((first, second) => {
+        const firstScore = first.activeCount * 4 + first.readyCount * 2 + first.onTheWayCount + first.cashToCollect / 100;
+        const secondScore = second.activeCount * 4 + second.readyCount * 2 + second.onTheWayCount + second.cashToCollect / 100;
+
+        if (firstScore !== secondScore) {
+          return firstScore - secondScore;
+        }
+
+        return first.courierEmail.localeCompare(second.courierEmail);
+      });
+      const suggestedCourierEmail = suggestCourierForOrder(dispatchOrder.order, sortedWorkloads);
+      const assignedWorkload = suggestedCourierEmail ? workloadByEmail.get(suggestedCourierEmail) : undefined;
+
+      if (!dispatchOrder.order.courierEmail && assignedWorkload) {
+        assignedWorkload.activeCount += 1;
+        assignedWorkload.readyCount += 1;
+        assignedWorkload.assignedOrderIds.push(dispatchOrder.order.id);
+
+        if (dispatchOrder.order.paymentMethod === 'Efectivo') {
+          assignedWorkload.cashToCollect += dispatchOrder.order.total;
+        }
+      }
+
+      sequence += 1;
+
+      return {
+        ...dispatchOrder,
+        assignmentReason: dispatchOrder.order.courierEmail
+          ? 'Asignado manualmente'
+          : suggestedCourierEmail
+            ? 'Sugerido por menor carga activa'
+            : 'Sin repartidor disponible',
+        etaMinutes: getCourierDispatchEtaMinutes(dispatchOrder.zoneId),
+        sequence,
+        suggestedCourierEmail,
+      };
+    }),
+  }));
+  const finalWorkloads = [...workloadByEmail.values()].sort((first, second) => {
+    if (first.activeCount !== second.activeCount) {
+      return first.activeCount - second.activeCount;
+    }
+
+    return first.courierEmail.localeCompare(second.courierEmail);
+  });
+  const baseSummary = buildCourierDispatchSummary(orders, now, { statusHistoryByOrderId });
+  const readyDeliveryOrders = orders.filter(isCourierDispatchOrderReady);
+
+  return {
+    courierWorkloads: finalWorkloads,
+    routes,
+    summary: {
+      ...baseSummary,
+      activeRouteCount: routes.length,
+      assignedReadyCount: readyDeliveryOrders.filter((order) => Boolean(order.courierEmail)).length,
+      unassignedReadyCount: readyDeliveryOrders.filter((order) => !order.courierEmail).length,
+    },
   };
 };

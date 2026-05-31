@@ -16,7 +16,12 @@ import {
 import { getReadableSyncError } from '../utils/syncCenter';
 import { isSupabaseConfigured, supabaseFetch } from './supabaseClient';
 import { loadOutboxEntries, saveOutboxEntries } from './outboxService';
-import { loadSavedOrders, markOrderPaymentProofUploaded } from './orderService';
+import {
+  loadSavedOrders,
+  markCustomerOrderCreateSynced,
+  markOrderPaymentProofUploaded,
+  type CustomerOrderCreateRpcResponse,
+} from './orderService';
 import {
   attachCustomerPaymentProof,
   uploadPaymentProofImage,
@@ -33,6 +38,8 @@ type OutboxExecutorResult = {
 
 type SupabaseRpcFetch = (path: string, options?: AdminRpcRequestOptions) => Promise<unknown>;
 
+const inFlightOutboxEntryIds = new Set<string>();
+
 const asRecord = (payload: unknown): Record<string, unknown> =>
   payload && typeof payload === 'object' && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
 
@@ -40,11 +47,15 @@ const executeOutboxEntry = async (entry: OutboxEntry, rpcFetch: SupabaseRpcFetch
   const payload = asRecord(entry.payload);
 
   if (entry.actionType === 'customer_order_create') {
-    await rpcFetch('rpc/create_customer_order', {
+    const remoteOrders = await rpcFetch('rpc/create_customer_order', {
       method: 'POST',
       body: {
         order_input: payload,
       },
+    });
+    await markCustomerOrderCreateSynced({
+      orderId: entry.entityId,
+      remoteOrders: remoteOrders as CustomerOrderCreateRpcResponse,
     });
     return;
   }
@@ -64,6 +75,7 @@ const executeOutboxEntry = async (entry: OutboxEntry, rpcFetch: SupabaseRpcFetch
     const remotePath = await uploadPaymentProofImage({
       customerPhone,
       fileName: proofPayload.fileName,
+      idempotencyKey: proofPayload.idempotencyKey,
       mimeType: proofPayload.mimeType,
       orderId,
       uri: proofPayload.localUri,
@@ -245,6 +257,7 @@ export const processOutboxQueue = async (limit = 12): Promise<OutboxExecutorResu
             candidate.status !== 'synced',
         ),
     )
+    .filter((entry) => !inFlightOutboxEntryIds.has(entry.id))
     .slice(0, limit);
   const result: OutboxExecutorResult = {
     ...emptyResult,
@@ -252,47 +265,57 @@ export const processOutboxQueue = async (limit = 12): Promise<OutboxExecutorResu
   };
 
   for (const entry of readyEntries) {
-    entries = entries.map((currentEntry) =>
-      currentEntry.id === entry.id ? markOutboxAttemptStarted(currentEntry) : currentEntry,
-    );
-    await saveOutboxEntries(entries);
+    if (inFlightOutboxEntryIds.has(entry.id)) {
+      continue;
+    }
+
+    inFlightOutboxEntryIds.add(entry.id);
 
     try {
-      await executeOutboxEntry(entry);
-      entries = entries.filter((currentEntry) => currentEntry.id !== entry.id);
-      await saveOutboxEntries(entries);
-      result.synced += 1;
-      await appendSyncEvent({
-        domain: entry.actionType.startsWith('customer_') ? 'customer-orders' : 'admin-orders',
-        entityId: entry.entityId,
-        level: 'success',
-        message: `Outbox sincronizo ${entry.actionType}.`,
-      }).catch(() => undefined);
-    } catch (error) {
-      const readableError = getReadableSyncError(error);
-      const isConflict = isOutboxConflictError(readableError);
       entries = entries.map((currentEntry) =>
-        currentEntry.id === entry.id
-          ? isConflict
-            ? markOutboxConflict(currentEntry, readableError)
-            : markOutboxAttemptFailed(currentEntry, readableError)
-          : currentEntry,
+        currentEntry.id === entry.id ? markOutboxAttemptStarted(currentEntry) : currentEntry,
       );
       await saveOutboxEntries(entries);
 
-      if (isConflict) {
-        result.conflict += 1;
-      } else {
-        result.failed += 1;
-      }
+      try {
+        await executeOutboxEntry(entry);
+        entries = entries.filter((currentEntry) => currentEntry.id !== entry.id);
+        await saveOutboxEntries(entries);
+        result.synced += 1;
+        await appendSyncEvent({
+          domain: entry.actionType.startsWith('customer_') ? 'customer-orders' : 'admin-orders',
+          entityId: entry.entityId,
+          level: 'success',
+          message: `Outbox sincronizo ${entry.actionType}.`,
+        }).catch(() => undefined);
+      } catch (error) {
+        const readableError = getReadableSyncError(error);
+        const isConflict = isOutboxConflictError(readableError);
+        entries = entries.map((currentEntry) =>
+          currentEntry.id === entry.id
+            ? isConflict
+              ? markOutboxConflict(currentEntry, readableError)
+              : markOutboxAttemptFailed(currentEntry, readableError)
+            : currentEntry,
+        );
+        await saveOutboxEntries(entries);
 
-      await appendSyncEvent({
-        detail: readableError,
-        domain: entry.actionType.startsWith('customer_') ? 'customer-orders' : 'admin-orders',
-        entityId: entry.entityId,
-        level: isConflict ? 'error' : 'warning',
-        message: `Outbox no pudo sincronizar ${entry.actionType}.`,
-      }).catch(() => undefined);
+        if (isConflict) {
+          result.conflict += 1;
+        } else {
+          result.failed += 1;
+        }
+
+        await appendSyncEvent({
+          detail: readableError,
+          domain: entry.actionType.startsWith('customer_') ? 'customer-orders' : 'admin-orders',
+          entityId: entry.entityId,
+          level: isConflict ? 'error' : 'warning',
+          message: `Outbox no pudo sincronizar ${entry.actionType}.`,
+        }).catch(() => undefined);
+      }
+    } finally {
+      inFlightOutboxEntryIds.delete(entry.id);
     }
   }
 

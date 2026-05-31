@@ -29,6 +29,7 @@ import {
 
 import {
   canTransitionOrderStatus,
+  createPreparationChecklistFromOrder,
   createSignedPaymentProofUrl,
   emptyPreparationChecklist,
   formatCurrency,
@@ -38,7 +39,6 @@ import {
   getNextOperationalOrderStatus,
   orderClaimReasonOptions,
   orderClaimStatusOptions,
-  paymentStatusOptions,
   summarizePaymentReconciliationIssues,
 } from '@appmayda/shared/admin';
 import type {
@@ -57,6 +57,7 @@ import type {
   OrderStatus,
   PaymentReconciliationIssue,
   PaymentStatus,
+  ReturnsRefundsReport,
   StockMovement,
 } from '@appmayda/shared/admin';
 import { styles } from '../../styles/adminStyles';
@@ -80,6 +81,16 @@ type ClipboardCapableGlobal = typeof globalThis & {
 };
 
 const normalizePhoneNumber = (value: string) => value.replace(/\D/g, '');
+
+const paymentApprovalActions: Array<{
+  label: string;
+  status: Extract<PaymentStatus, 'rejected' | 'review_required' | 'verified'>;
+  testId: string;
+}> = [
+  { label: 'Aprobar pago', status: 'verified', testId: 'payment-approve-button' },
+  { label: 'Enviar a revision', status: 'review_required', testId: 'payment-review-button' },
+  { label: 'Rechazar pago', status: 'rejected', testId: 'payment-reject-button' },
+];
 
 const buildOrderSummary = (order: AdminOrder) => {
   const address =
@@ -147,6 +158,7 @@ export function OrderCard({
   paymentReconciliationIssues = [],
   paymentHistory = [],
   preparation,
+  returnsRefundLines = [],
   statusHistory = [],
   stockMovements = [],
   onAssignCourier,
@@ -169,6 +181,7 @@ export function OrderCard({
   paymentReconciliationIssues?: PaymentReconciliationIssue[];
   paymentHistory?: AdminOrderPaymentHistoryEvent[];
   preparation?: OrderPreparationRecord;
+  returnsRefundLines?: ReturnsRefundsReport['lines'];
   statusHistory?: AdminOrderStatusHistoryEvent[];
   stockMovements?: StockMovement[];
   onAssignCourier?: (orderId: string, courierEmail: string) => void;
@@ -180,6 +193,7 @@ export function OrderCard({
   onChangePaymentStatus?: (orderId: string, paymentStatus: PaymentStatus, note?: string) => void;
   onSavePreparation?: (request: {
     checklist: OrderPreparationChecklist;
+    deliveryEvidenceUri?: string;
     orderId: string;
     photoUri?: string;
   }) => Promise<void> | void;
@@ -191,8 +205,9 @@ export function OrderCard({
   const [claimPhotoUriDraft, setClaimPhotoUriDraft] = useState('');
   const [claimReasonDraft, setClaimReasonDraft] = useState<OrderClaimReason>('wrong_product');
   const [preparationChecklistDraft, setPreparationChecklistDraft] = useState<OrderPreparationChecklist>(
-    () => preparation?.checklist ?? emptyPreparationChecklist(),
+    () => createPreparationChecklistFromOrder(order, preparation?.checklist ?? emptyPreparationChecklist()),
   );
+  const [deliveryEvidenceUriDraft, setDeliveryEvidenceUriDraft] = useState(preparation?.deliveryEvidenceUri ?? '');
   const [preparationPhotoUriDraft, setPreparationPhotoUriDraft] = useState(preparation?.photoUri ?? '');
   const [signedPaymentProofUrl, setSignedPaymentProofUrl] = useState<string | undefined>();
   const [paymentReviewNoteDraft, setPaymentReviewNoteDraft] = useState('');
@@ -214,10 +229,12 @@ export function OrderCard({
   );
   const hasPaymentReconciliationIssues = paymentReconciliationIssues.length > 0;
   const activeClaimCount = claims.filter((claim) => claim.status === 'open' || claim.status === 'in_review').length;
+  const preparationLines = preparationChecklistDraft.productLines ?? [];
   const preparationComplete =
     preparationChecklistDraft.paymentConfirmed &&
     preparationChecklistDraft.productsConfirmed &&
-    preparationChecklistDraft.quantitiesConfirmed;
+    preparationChecklistDraft.quantitiesConfirmed &&
+    preparationLines.every((line) => line.confirmed && line.checkedQuantity >= line.expectedQuantity && line.missingQuantity === 0);
   const canSendToReview = hasPaymentReconciliationIssues && order.paymentStatus !== 'review_required';
   const ageMinutes = getOrderAgeMinutes(order.createdAt);
   const delayed = isDelayedOrder(order);
@@ -230,13 +247,28 @@ export function OrderCard({
   const timelineEvents = useMemo(
     () => buildOrderTimelineEvents({
       auditEvents,
+      claims,
       courierHistory,
       order,
       paymentHistory,
+      paymentReconciliationIssues,
+      preparation,
+      returnsRefundLines,
       statusHistory,
       stockMovements,
     }),
-    [auditEvents, courierHistory, order, paymentHistory, statusHistory, stockMovements],
+    [
+      auditEvents,
+      claims,
+      courierHistory,
+      order,
+      paymentHistory,
+      paymentReconciliationIssues,
+      preparation,
+      returnsRefundLines,
+      statusHistory,
+      stockMovements,
+    ],
   );
   const callOrderCustomer = async () => {
     const digits = normalizePhoneNumber(order.customerPhone);
@@ -308,15 +340,57 @@ export function OrderCard({
 
     setPreparationPhotoUriDraft(result.assets[0].uri);
   };
+  const pickDeliveryEvidencePhoto = async () => {
+    const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+    if (!permissionResult.granted) {
+      Alert.alert('Permiso requerido', 'Necesitamos acceso a tus imagenes para adjuntar la evidencia de entrega.');
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      allowsEditing: false,
+      mediaTypes: ['images'],
+      quality: 0.75,
+    });
+
+    if (result.canceled || !result.assets[0]?.uri) {
+      return;
+    }
+
+    setDeliveryEvidenceUriDraft(result.assets[0].uri);
+  };
   const togglePreparationChecklist = (field: keyof OrderPreparationChecklist) => {
     setPreparationChecklistDraft((current) => ({
       ...current,
       [field]: !current[field],
     }));
   };
+  const updatePreparationLine = (
+    productId: string,
+    updater: (line: NonNullable<OrderPreparationChecklist['productLines']>[number]) => NonNullable<OrderPreparationChecklist['productLines']>[number],
+  ) => {
+    setPreparationChecklistDraft((current) => {
+      const normalizedChecklist = createPreparationChecklistFromOrder(order, current);
+      const productLines = (normalizedChecklist.productLines ?? []).map((line) =>
+        line.productId === productId ? updater(line) : line,
+      );
+      const allLinesComplete = productLines.every((line) =>
+        line.confirmed && line.checkedQuantity >= line.expectedQuantity && line.missingQuantity === 0,
+      );
+
+      return {
+        ...normalizedChecklist,
+        productLines,
+        productsConfirmed: allLinesComplete,
+        quantitiesConfirmed: allLinesComplete,
+      };
+    });
+  };
   const submitPreparation = async () => {
     await onSavePreparation?.({
-      checklist: preparationChecklistDraft,
+      checklist: createPreparationChecklistFromOrder(order, preparationChecklistDraft),
+      deliveryEvidenceUri: deliveryEvidenceUriDraft,
       orderId: order.id,
       photoUri: preparationPhotoUriDraft,
     });
@@ -343,9 +417,10 @@ export function OrderCard({
   }, [order.id, order.internalNote]);
 
   useEffect(() => {
-    setPreparationChecklistDraft(preparation?.checklist ?? emptyPreparationChecklist());
+    setPreparationChecklistDraft(createPreparationChecklistFromOrder(order, preparation?.checklist ?? emptyPreparationChecklist()));
+    setDeliveryEvidenceUriDraft(preparation?.deliveryEvidenceUri ?? '');
     setPreparationPhotoUriDraft(preparation?.photoUri ?? '');
-  }, [order.id, preparation?.checklist, preparation?.photoUri]);
+  }, [order, preparation?.checklist, preparation?.deliveryEvidenceUri, preparation?.photoUri]);
 
   useEffect(() => {
     setPaymentReviewNoteDraft('');
@@ -488,6 +563,80 @@ export function OrderCard({
               );
             })}
           </ScrollView>
+          <View style={styles.preparationLineList}>
+            {preparationLines.map((line) => (
+              <View key={`${order.id}-prep-line-${line.productId}`} style={styles.preparationLine}>
+                <View style={styles.reportCopy}>
+                  <Text numberOfLines={1} style={styles.reportName}>{line.productName}</Text>
+                  <Text style={styles.reportMeta}>
+                    esperado {line.expectedQuantity} · revisado {line.checkedQuantity} · faltante {line.missingQuantity}
+                  </Text>
+                  <TextInput
+                    placeholder="Codigo escaneado o referencia manual"
+                    placeholderTextColor="#94a3b8"
+                    style={styles.preparationScanInput}
+                    value={line.scannedCode ?? ''}
+                    onChangeText={(value) =>
+                      updatePreparationLine(line.productId, (currentLine) => ({
+                        ...currentLine,
+                        scannedCode: value,
+                      }))
+                    }
+                  />
+                </View>
+                <View style={styles.supplierActions}>
+                  <Pressable
+                    style={[styles.orderEtaButton, line.confirmed && styles.statusMiniButtonActive]}
+                    onPress={() =>
+                      updatePreparationLine(line.productId, (currentLine) => ({
+                        ...currentLine,
+                        checkedQuantity: currentLine.expectedQuantity,
+                        confirmed: true,
+                        missingQuantity: 0,
+                      }))
+                    }
+                  >
+                    <CheckCircle2 color={line.confirmed ? '#ffffff' : '#0f766e'} size={13} strokeWidth={2.5} />
+                    <Text style={[styles.orderEtaText, line.confirmed && styles.statusMiniButtonTextActive]}>
+                      OK
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.orderEtaButton}
+                    onPress={() =>
+                      updatePreparationLine(line.productId, (currentLine) => ({
+                        ...currentLine,
+                        checkedQuantity: Math.max(0, currentLine.checkedQuantity - 1),
+                        confirmed: false,
+                        missingQuantity: currentLine.missingQuantity + 1,
+                      }))
+                    }
+                  >
+                    <AlertTriangle color="#b45309" size={13} strokeWidth={2.5} />
+                    <Text style={styles.orderEtaText}>Falta</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ))}
+          </View>
+          <View style={styles.orderEtaRow}>
+            <Pressable
+              style={[styles.orderEtaButton, preparationChecklistDraft.missingProductsConfirmed && styles.statusMiniButtonActive]}
+              onPress={() => togglePreparationChecklist('missingProductsConfirmed')}
+            >
+              <Text style={[styles.orderEtaText, preparationChecklistDraft.missingProductsConfirmed && styles.statusMiniButtonTextActive]}>
+                Faltantes revisados
+              </Text>
+            </Pressable>
+            <Pressable
+              style={[styles.orderEtaButton, preparationChecklistDraft.substitutionsApproved && styles.statusMiniButtonActive]}
+              onPress={() => togglePreparationChecklist('substitutionsApproved')}
+            >
+              <Text style={[styles.orderEtaText, preparationChecklistDraft.substitutionsApproved && styles.statusMiniButtonTextActive]}>
+                Sustituciones aprobadas
+              </Text>
+            </Pressable>
+          </View>
           <View style={styles.orderEtaRow}>
             <Pressable style={styles.orderEtaButton} onPress={pickPreparationPhoto}>
               <ReceiptText color="#0f172a" size={14} strokeWidth={2.5} />
@@ -496,6 +645,15 @@ export function OrderCard({
             {preparationPhotoUriDraft ? (
               <Pressable style={styles.orderEtaButton} onPress={() => setPreparationPhotoUriDraft('')}>
                 <Text style={styles.orderEtaText}>Quitar foto</Text>
+              </Pressable>
+            ) : null}
+            <Pressable style={styles.orderEtaButton} onPress={pickDeliveryEvidencePhoto}>
+              <Truck color="#0f172a" size={14} strokeWidth={2.5} />
+              <Text style={styles.orderEtaText}>Foto entrega</Text>
+            </Pressable>
+            {deliveryEvidenceUriDraft ? (
+              <Pressable style={styles.orderEtaButton} onPress={() => setDeliveryEvidenceUriDraft('')}>
+                <Text style={styles.orderEtaText}>Quitar entrega</Text>
               </Pressable>
             ) : null}
             {onSavePreparation ? (
@@ -509,6 +667,12 @@ export function OrderCard({
             <View style={styles.paymentProofImageButton}>
               <Image source={{ uri: preparationPhotoUriDraft }} style={styles.paymentProofImage as ImageStyle} />
               <Text style={styles.paymentProofOpenText}>Foto del pedido preparado</Text>
+            </View>
+          ) : null}
+          {deliveryEvidenceUriDraft ? (
+            <View style={styles.paymentProofImageButton}>
+              <Image source={{ uri: deliveryEvidenceUriDraft }} style={styles.paymentProofImage as ImageStyle} />
+              <Text style={styles.paymentProofOpenText}>Evidencia de entrega</Text>
             </View>
           ) : null}
           <Text style={styles.paymentIssueText}>
@@ -574,7 +738,7 @@ export function OrderCard({
       ) : null}
 
       {!compact && hasPaymentProof ? (
-        <View style={styles.paymentProofPanel}>
+        <View testID={`admin-order-${order.id}-payment-proof-panel`} style={styles.paymentProofPanel}>
           <View style={styles.orderOpsHeader}>
             <Text style={styles.orderOpsTitle}>Comprobante</Text>
             <Text style={styles.orderOpsMeta}>
@@ -582,21 +746,26 @@ export function OrderCard({
             </Text>
           </View>
           {order.paymentOperationNumber ? (
-            <View style={styles.paymentProofLine}>
+            <View testID={`admin-order-${order.id}-payment-operation`} style={styles.paymentProofLine}>
               <ReceiptText color="#0f766e" size={15} strokeWidth={2.5} />
               <Text style={styles.paymentProofText}>Operacion {order.paymentOperationNumber}</Text>
             </View>
           ) : null}
           {order.paymentProofImageUrl && signedPaymentProofUrl ? (
             <Pressable
+              testID={`admin-order-${order.id}-payment-proof-open`}
               style={styles.paymentProofImageButton}
               onPress={() => Linking.openURL(signedPaymentProofUrl).catch(() => undefined)}
             >
-              <Image source={{ uri: signedPaymentProofUrl }} style={styles.paymentProofImage as ImageStyle} />
+              <Image
+                source={{ uri: signedPaymentProofUrl }}
+                style={styles.paymentProofImage as ImageStyle}
+                testID={`admin-order-${order.id}-payment-proof-image`}
+              />
               <Text style={styles.paymentProofOpenText}>Abrir imagen</Text>
             </Pressable>
           ) : order.paymentProofImageUrl ? (
-            <View style={styles.paymentProofLine}>
+            <View testID={`admin-order-${order.id}-payment-proof-pending`} style={styles.paymentProofLine}>
               <ReceiptText color="#64748b" size={15} strokeWidth={2.5} />
               <Text style={styles.paymentProofText}>Imagen privada pendiente de acceso admin</Text>
             </View>
@@ -815,26 +984,29 @@ export function OrderCard({
 
           {onChangePaymentStatus ? (
             <>
-              <Text style={styles.orderOpsLabel}>Estado de pago</Text>
+              <Text style={styles.orderOpsLabel}>Revision de pago</Text>
               <TextInput
                 multiline
-                placeholder="Nota para verificacion o rechazo"
+                placeholder="Nota obligatoria: operacion validada, motivo de revision o rechazo"
                 placeholderTextColor="#94a3b8"
                 style={styles.paymentReviewNoteInput}
+                testID={`admin-order-${order.id}-payment-review-note`}
                 value={paymentReviewNoteDraft}
                 onChangeText={setPaymentReviewNoteDraft}
               />
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.orderOpsChips}>
-                {paymentStatusOptions.map((paymentStatusOption) => {
-                  const isActive = order.paymentStatus === paymentStatusOption;
-                  const optionMeta = paymentStatusMeta[paymentStatusOption];
+                {paymentApprovalActions.map((action) => {
+                  const isActive = order.paymentStatus === action.status;
+                  const optionMeta = paymentStatusMeta[action.status];
 
                   return (
                     <Pressable
-                      key={`${order.id}-${paymentStatusOption}`}
+                      key={`${order.id}-${action.status}`}
+                      disabled={isActive}
+                      testID={`admin-order-${order.id}-${action.testId}`}
                       style={[styles.orderOpsChip, isActive && styles.orderOpsChipActive]}
                       onPress={() => {
-                        onChangePaymentStatus(order.id, paymentStatusOption, paymentReviewNoteDraft);
+                        onChangePaymentStatus(order.id, action.status, paymentReviewNoteDraft);
                         setPaymentReviewNoteDraft('');
                       }}
                     >
@@ -845,7 +1017,7 @@ export function OrderCard({
                           !isActive && { color: optionMeta.color },
                         ]}
                       >
-                        {optionMeta.label}
+                        {action.label}
                       </Text>
                     </Pressable>
                   );

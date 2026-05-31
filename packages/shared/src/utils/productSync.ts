@@ -1,7 +1,12 @@
 import type { Product } from '../types/shop';
+import { normalizeStoreId } from './multiStore';
 
 export type SupabaseProductRow = {
   active: boolean;
+  archive_reason?: string | null;
+  archived_at?: string | null;
+  archived_by?: string | null;
+  barcode?: string | null;
   category_id: string;
   cost?: number | null;
   description: string;
@@ -13,6 +18,7 @@ export type SupabaseProductRow = {
   rating: number | null;
   sold_count: number | null;
   stock: number;
+  store_id?: string | null;
   min_stock: number | null;
   tag: string | null;
   unit: string;
@@ -23,6 +29,10 @@ export type ProductPatch = Partial<
   Pick<
     Product,
     | 'active'
+    | 'archiveReason'
+    | 'archivedAt'
+    | 'archivedBy'
+    | 'barcode'
     | 'categoryId'
     | 'cost'
     | 'description'
@@ -31,6 +41,7 @@ export type ProductPatch = Partial<
     | 'name'
     | 'oldPrice'
     | 'price'
+    | 'storeId'
     | 'tag'
     | 'unit'
   >
@@ -40,6 +51,10 @@ const hasOwn = (value: object, key: string) => Object.prototype.hasOwnProperty.c
 
 export const fromSupabaseProductRow = (product: SupabaseProductRow): Product => ({
   active: product.active,
+  archiveReason: product.archive_reason ?? undefined,
+  archivedAt: product.archived_at ?? undefined,
+  archivedBy: product.archived_by ?? undefined,
+  barcode: product.barcode ?? undefined,
   categoryId: product.category_id,
   cost: product.cost ?? undefined,
   description: product.description,
@@ -51,6 +66,7 @@ export const fromSupabaseProductRow = (product: SupabaseProductRow): Product => 
   rating: product.rating ?? undefined,
   soldCount: product.sold_count ?? undefined,
   stock: product.stock,
+  storeId: normalizeStoreId(product.store_id),
   minStock: product.min_stock ?? undefined,
   tag: product.tag ?? undefined,
   unit: product.unit,
@@ -59,6 +75,10 @@ export const fromSupabaseProductRow = (product: SupabaseProductRow): Product => 
 
 export const toSupabaseProductRow = (product: Product): SupabaseProductRow => ({
   active: product.active,
+  archive_reason: product.archiveReason ?? null,
+  archived_at: product.archivedAt ?? null,
+  archived_by: product.archivedBy ?? null,
+  barcode: product.barcode ?? null,
   category_id: product.categoryId,
   cost: product.cost ?? null,
   description: product.description,
@@ -70,6 +90,7 @@ export const toSupabaseProductRow = (product: Product): SupabaseProductRow => ({
   rating: product.rating ?? null,
   sold_count: product.soldCount ?? 0,
   stock: product.stock,
+  store_id: normalizeStoreId(product.storeId),
   min_stock: product.minStock ?? 5,
   tag: product.tag ?? null,
   unit: product.unit,
@@ -82,8 +103,24 @@ export const toSupabaseProductPatch = (patch: ProductPatch) => {
     nextPatch.active = patch.active ?? true;
   }
 
+  if (hasOwn(patch, 'archiveReason')) {
+    nextPatch.archive_reason = patch.archiveReason ?? null;
+  }
+
+  if (hasOwn(patch, 'archivedAt')) {
+    nextPatch.archived_at = patch.archivedAt ?? null;
+  }
+
+  if (hasOwn(patch, 'archivedBy')) {
+    nextPatch.archived_by = patch.archivedBy ?? null;
+  }
+
   if (hasOwn(patch, 'categoryId')) {
     nextPatch.category_id = patch.categoryId ?? 'all';
+  }
+
+  if (hasOwn(patch, 'barcode')) {
+    nextPatch.barcode = patch.barcode ?? null;
   }
 
   if (hasOwn(patch, 'cost')) {
@@ -112,6 +149,10 @@ export const toSupabaseProductPatch = (patch: ProductPatch) => {
 
   if (hasOwn(patch, 'price')) {
     nextPatch.price = patch.price ?? 0;
+  }
+
+  if (hasOwn(patch, 'storeId')) {
+    nextPatch.store_id = normalizeStoreId(patch.storeId);
   }
 
   if (hasOwn(patch, 'tag')) {

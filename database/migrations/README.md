@@ -38,6 +38,22 @@ Apply them in numeric order from the Supabase SQL editor:
 31. `031_marketing_campaign_settings.sql`
 32. `032_operating_expenses_accounting.sql`
 33. `033_fine_grained_admin_security.sql`
+34. `034_multi_store_and_digital_payment_ledger.sql`
+35. `035_product_archive_metadata.sql`
+36. `036_approval_requests_product_images_and_returns_workflow.sql`
+37. `037_order_claims_approval_rpc_and_product_image_hygiene.sql`
+38. `038_realtime_permissions_ledger_cash_inventory_lots.sql`
+39. `039_presence_locks_pos_config_snapshots.sql`
+40. `040_admin_rpc_indexes_immutable_audit_snapshots.sql`
+41. `041_admin_platform_flags_observability_inbox_warehouse_stores.sql`
+42. `042_admin_entity_timeline_conflicts_commands_bulk_undo_sla.sql`
+43. `043_admin_rules_catalog_picking_bank_purchase_customer_profit.sql`
+44. `044_admin_growth_intelligence_snapshots.sql`
+45. `045_admin_optimization_snapshots.sql`
+46. `046_owner_copilot_snapshots.sql`
+47. `047_admin_reliability_training.sql`
+48. `048_admin_governance_controls.sql`
+49. `049_admin_financial_control.sql`
 
 From migration 025 onward, the real database also records applied versions in `public.schema_migrations`.
-After applying a migration, run `npm run validate` locally before testing production flows.
+After applying a migration, run `npm run release:migrations` and `npm run validate` locally before testing production flows. The migration check fails when a numbered file is missing from this README or from the consolidated schema.

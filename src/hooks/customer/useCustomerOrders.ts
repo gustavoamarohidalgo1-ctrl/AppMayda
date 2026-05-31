@@ -9,6 +9,7 @@ import {
   createMessageItemsFromOrder,
   createOrderMessage,
   flushQueuedOrders,
+  loadSavedOrders,
   lookupCustomerOrderStatus,
   mergeCartLinesWithStock,
   syncSavedOrderStatus,
@@ -17,7 +18,7 @@ import {
   type Product,
   type SavedOrder,
 } from '@appmayda/shared/customer';
-import { loadSyncEvents, processOutboxQueue, type SyncEvent } from '@appmayda/shared/sync';
+import { loadSyncEvents, processOutboxQueue, retryFailedOutboxEntriesNow, type SyncEvent } from '@appmayda/shared/sync';
 import type { CustomerScreen } from '../../screens/customer/CustomerScreens';
 import type { CustomerErrorContext } from './useCustomerBootstrap';
 
@@ -71,7 +72,7 @@ export function useCustomerOrders({
           severity: 'warning',
         }),
       );
-  }, [isOffline, setSavedOrders, setSyncEvents]);
+  }, [isOffline, recordCustomerError, setSavedOrders, setSyncEvents]);
 
   const retryQueuedOrdersNow = async () => {
     if (isRetryingSync) {
@@ -81,8 +82,10 @@ export function useCustomerOrders({
     setIsRetryingSync(true);
 
     try {
-      const nextOrders = await flushQueuedOrders();
+      await flushQueuedOrders();
+      await retryFailedOutboxEntriesNow();
       const outboxResult = await processOutboxQueue();
+      const nextOrders = await loadSavedOrders();
       setSavedOrders(nextOrders);
       setSyncEvents(await loadSyncEvents());
 

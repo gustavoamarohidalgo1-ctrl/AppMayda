@@ -49,6 +49,50 @@ const fineGrainedSecurityMigration = fs.readFileSync(
   path.join(rootDir, 'database/migrations/033_fine_grained_admin_security.sql'),
   'utf8',
 );
+const multiStorePaymentLedgerMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/034_multi_store_and_digital_payment_ledger.sql'),
+  'utf8',
+);
+const adminRpcIndexesMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/040_admin_rpc_indexes_immutable_audit_snapshots.sql'),
+  'utf8',
+);
+const adminPlatformMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/041_admin_platform_flags_observability_inbox_warehouse_stores.sql'),
+  'utf8',
+);
+const adminActionControlMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/042_admin_entity_timeline_conflicts_commands_bulk_undo_sla.sql'),
+  'utf8',
+);
+const adminAutomationMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/043_admin_rules_catalog_picking_bank_purchase_customer_profit.sql'),
+  'utf8',
+);
+const adminGrowthIntelligenceMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/044_admin_growth_intelligence_snapshots.sql'),
+  'utf8',
+);
+const adminOptimizationMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/045_admin_optimization_snapshots.sql'),
+  'utf8',
+);
+const ownerCopilotMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/046_owner_copilot_snapshots.sql'),
+  'utf8',
+);
+const adminReliabilityMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/047_admin_reliability_training.sql'),
+  'utf8',
+);
+const adminGovernanceMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/048_admin_governance_controls.sql'),
+  'utf8',
+);
+const adminFinancialControlMigration = fs.readFileSync(
+  path.join(rootDir, 'database/migrations/049_admin_financial_control.sql'),
+  'utf8',
+);
 const outboxExecutorService = fs.readFileSync(
   path.join(rootDir, 'packages/shared/src/services/outboxExecutorService.ts'),
   'utf8',
@@ -163,6 +207,7 @@ test('Supabase records applied schema migrations for drift checks', () => {
   assert.match(operationalHealthCronMigration, /\('029', 'operational_health_cron_and_alert_history', 'migration'\)/);
   assert.match(operationalHealthRunsMigration, /\('030', 'operational_health_runs_and_deadman', 'migration'\)/);
   assert.match(fineGrainedSecurityMigration, /\('033', 'fine_grained_admin_security', 'migration'\)/);
+  assert.match(multiStorePaymentLedgerMigration, /\('034', 'multi_store_and_digital_payment_ledger', 'migration'\)/);
 });
 
 test('database records external operational alert deliveries owner-only', () => {
@@ -211,4 +256,194 @@ test('database locks orders included in closed cash snapshots', () => {
   assert.match(schema, /is_order_locked_by_cash_closure/);
   assert.match(schema, /order_locked_by_cash_closure/);
   assert.match(schema, /Owners can manage cash shifts/);
+});
+
+test('database is prepared for multi-store operations and digital payment ledger reconciliation', () => {
+  assert.match(schema, /create table if not exists public\.stores/);
+  assert.match(schema, /store_id text not null default 'main' references public\.stores/);
+  assert.match(schema, /create table if not exists public\.digital_payment_ledger/);
+  assert.match(schema, /cash_closures_store_business_date_key/);
+  assert.match(schema, /digital_payment_ledger_operation_unique_idx/);
+  assert.match(schema, /Payment operators can read digital ledger/);
+  assert.match(schema, /Owners can manage stores/);
+  assert.match(multiStorePaymentLedgerMigration, /alter table public\.cash_closures[\s\S]*drop constraint if exists cash_closures_business_date_key/);
+  assert.match(multiStorePaymentLedgerMigration, /create unique index if not exists cash_closures_store_business_date_key/);
+  assert.match(multiStorePaymentLedgerMigration, /create trigger digital_payment_ledger_admin_audit/);
+});
+
+test('database exposes specialized admin RPCs and indexes for server-side pages', () => {
+  assert.match(adminRpcIndexesMigration, /get_admin_dashboard_summary/);
+  assert.match(adminRpcIndexesMigration, /get_admin_order_page/);
+  assert.match(adminRpcIndexesMigration, /get_admin_product_page/);
+  assert.match(adminRpcIndexesMigration, /get_finance_summary/);
+  assert.match(adminRpcIndexesMigration, /orders_store_status_created_idx/);
+  assert.match(adminRpcIndexesMigration, /orders_store_payment_status_created_idx/);
+  assert.match(adminRpcIndexesMigration, /orders_store_customer_phone_idx/);
+  assert.match(adminRpcIndexesMigration, /products_store_category_active_idx/);
+  assert.match(adminRpcIndexesMigration, /products_store_stock_idx/);
+  assert.match(schema, /\('040', 'admin_rpc_indexes_immutable_audit_snapshots', 'bootstrap'\)/);
+});
+
+test('database supports field permissions, immutable critical audit and snapshot jobs', () => {
+  assert.match(adminRpcIndexesMigration, /has_admin_field_permission/);
+  assert.match(adminRpcIndexesMigration, /field:.*\|\| field_input/);
+  assert.match(adminRpcIndexesMigration, /admin_critical_audit_events/);
+  assert.match(adminRpcIndexesMigration, /prevent_admin_critical_audit_mutation/);
+  assert.match(adminRpcIndexesMigration, /admin_critical_audit_is_append_only/);
+  assert.match(adminRpcIndexesMigration, /record_admin_critical_table_audit_event/);
+  assert.match(adminRpcIndexesMigration, /run_admin_report_snapshot_job/);
+  assert.match(adminRpcIndexesMigration, /grant execute on function public\.run_admin_report_snapshot_job/);
+});
+
+test('database supports scoped feature flags observability inbox and granular approvals', () => {
+  assert.match(adminPlatformMigration, /create table if not exists public\.admin_feature_flag_rules/);
+  assert.match(adminPlatformMigration, /resolve_admin_feature_flags/);
+  assert.match(adminPlatformMigration, /create table if not exists public\.business_observability_events/);
+  assert.match(adminPlatformMigration, /refresh_business_observability/);
+  assert.match(adminPlatformMigration, /create table if not exists public\.internal_notifications/);
+  assert.match(adminPlatformMigration, /create table if not exists public\.approval_policy_rules/);
+  assert.match(adminPlatformMigration, /request_granular_approval/);
+  assert.match(schema, /\('041', 'admin_platform_flags_observability_inbox_warehouse_stores', 'bootstrap'\)/);
+});
+
+test('database supports light warehouse summaries and full multi-store scope controls', () => {
+  assert.match(adminPlatformMigration, /create table if not exists public\.daily_sales_summary/);
+  assert.match(adminPlatformMigration, /create table if not exists public\.product_margin_summary/);
+  assert.match(adminPlatformMigration, /create table if not exists public\.customer_summary/);
+  assert.match(adminPlatformMigration, /create table if not exists public\.cash_summary/);
+  assert.match(adminPlatformMigration, /refresh_light_data_warehouse/);
+  assert.match(adminPlatformMigration, /create table if not exists public\.admin_store_scopes/);
+  assert.match(adminPlatformMigration, /create table if not exists public\.store_transfer_requests/);
+  assert.match(adminPlatformMigration, /get_admin_store_context/);
+  assert.match(adminPlatformMigration, /request_store_transfer/);
+});
+
+test('database supports entity timelines conflicts commands bulk undo and order SLA', () => {
+  assert.match(adminActionControlMigration, /create table if not exists public\.entity_timeline_events/);
+  assert.match(adminActionControlMigration, /get_entity_timeline/);
+  assert.match(adminActionControlMigration, /create table if not exists public\.offline_conflict_records/);
+  assert.match(adminActionControlMigration, /resolve_offline_conflict/);
+  assert.match(adminActionControlMigration, /create table if not exists public\.admin_command_palette_actions/);
+  assert.match(adminActionControlMigration, /get_admin_command_palette/);
+  assert.match(adminActionControlMigration, /create table if not exists public\.admin_bulk_action_runs/);
+  assert.match(adminActionControlMigration, /register_admin_bulk_action/);
+  assert.match(adminActionControlMigration, /create table if not exists public\.admin_undo_actions/);
+  assert.match(adminActionControlMigration, /apply_admin_undo_action/);
+  assert.match(adminActionControlMigration, /create table if not exists public\.order_sla_events/);
+  assert.match(adminActionControlMigration, /refresh_order_sla_events/);
+  assert.match(schema, /\('042', 'admin_entity_timeline_conflicts_commands_bulk_undo_sla', 'bootstrap'\)/);
+});
+
+test('database supports operational rules catalog versions picking bank reconciliation purchase recommendations and customer profit snapshots', () => {
+  assert.match(adminAutomationMigration, /create table if not exists public\.admin_operational_rules/);
+  assert.match(adminAutomationMigration, /evaluate_admin_operational_rules/);
+  assert.match(adminAutomationMigration, /create table if not exists public\.catalog_version_events/);
+  assert.match(adminAutomationMigration, /record_catalog_version_event/);
+  assert.match(adminAutomationMigration, /create table if not exists public\.order_picking_workflow_events/);
+  assert.match(adminAutomationMigration, /create table if not exists public\.bank_payment_transactions/);
+  assert.match(adminAutomationMigration, /match_bank_payment_transactions/);
+  assert.match(adminAutomationMigration, /create table if not exists public\.purchase_recommendation_runs/);
+  assert.match(adminAutomationMigration, /create table if not exists public\.customer_profitability_snapshots/);
+  assert.match(schema, /\('043', 'admin_rules_catalog_picking_bank_purchase_customer_profit', 'bootstrap'\)/);
+});
+
+test('database supports growth intelligence snapshots and decision telemetry', () => {
+  assert.match(adminGrowthIntelligenceMigration, /create table if not exists public\.promotion_intelligence_snapshots/);
+  assert.match(adminGrowthIntelligenceMigration, /save_promotion_intelligence_snapshot/);
+  assert.match(adminGrowthIntelligenceMigration, /create table if not exists public\.demand_forecast_snapshots/);
+  assert.match(adminGrowthIntelligenceMigration, /save_demand_forecast_snapshot/);
+  assert.match(adminGrowthIntelligenceMigration, /create table if not exists public\.loss_shrinkage_cases/);
+  assert.match(adminGrowthIntelligenceMigration, /upsert_loss_shrinkage_case/);
+  assert.match(adminGrowthIntelligenceMigration, /create table if not exists public\.owner_decision_records/);
+  assert.match(adminGrowthIntelligenceMigration, /record_owner_decision_record/);
+  assert.match(adminGrowthIntelligenceMigration, /create table if not exists public\.operational_simulation_runs/);
+  assert.match(adminGrowthIntelligenceMigration, /save_operational_simulation_run/);
+  assert.match(adminGrowthIntelligenceMigration, /create table if not exists public\.business_health_score_snapshots/);
+  assert.match(adminGrowthIntelligenceMigration, /save_business_health_score_snapshot/);
+  assert.match(adminGrowthIntelligenceMigration, /\('044', 'admin_growth_intelligence_snapshots', 'migration'\)/);
+  assert.match(schema, /\('044', 'admin_growth_intelligence_snapshots', 'bootstrap'\)/);
+});
+
+test('database supports admin optimization snapshots for pricing experiments risk routes suppliers catalog customers and budget', () => {
+  assert.match(adminOptimizationMigration, /create table if not exists public\.admin_optimization_snapshots/);
+  assert.match(adminOptimizationMigration, /save_admin_optimization_snapshot/);
+  assert.match(adminOptimizationMigration, /'dynamic_pricing'/);
+  assert.match(adminOptimizationMigration, /'promotion_experiment'/);
+  assert.match(adminOptimizationMigration, /'order_risk_score'/);
+  assert.match(adminOptimizationMigration, /'courier_route_plan'/);
+  assert.match(adminOptimizationMigration, /'supplier_360'/);
+  assert.match(adminOptimizationMigration, /'catalog_quality'/);
+  assert.match(adminOptimizationMigration, /'customer_risk'/);
+  assert.match(adminOptimizationMigration, /'weekly_operating_budget'/);
+  assert.match(adminOptimizationMigration, /\('045', 'admin_optimization_snapshots', 'migration'\)/);
+  assert.match(schema, /\('045', 'admin_optimization_snapshots', 'bootstrap'\)/);
+});
+
+test('database supports owner copilot snapshots for decisions cash alerts close compliance stores and replenishment', () => {
+  assert.match(ownerCopilotMigration, /create table if not exists public\.owner_copilot_snapshots/);
+  assert.match(ownerCopilotMigration, /save_owner_copilot_snapshot/);
+  assert.match(ownerCopilotMigration, /'owner_copilot'/);
+  assert.match(ownerCopilotMigration, /'cash_priority'/);
+  assert.match(ownerCopilotMigration, /'predictive_alerts'/);
+  assert.match(ownerCopilotMigration, /'guided_day_close'/);
+  assert.match(ownerCopilotMigration, /'pending_decisions'/);
+  assert.match(ownerCopilotMigration, /'compliance_control'/);
+  assert.match(ownerCopilotMigration, /'store_risk_map'/);
+  assert.match(ownerCopilotMigration, /'auto_replenishment'/);
+  assert.match(ownerCopilotMigration, /\('046', 'owner_copilot_snapshots', 'migration'\)/);
+  assert.match(schema, /\('046', 'owner_copilot_snapshots', 'bootstrap'\)/);
+});
+
+test('database supports admin reliability snapshots support cases and training progress', () => {
+  assert.match(adminReliabilityMigration, /create table if not exists public\.admin_reliability_snapshots/);
+  assert.match(adminReliabilityMigration, /save_admin_reliability_snapshot/);
+  assert.match(adminReliabilityMigration, /'data_contracts'/);
+  assert.match(adminReliabilityMigration, /'operational_replay'/);
+  assert.match(adminReliabilityMigration, /'role_change_simulation'/);
+  assert.match(adminReliabilityMigration, /'internal_support'/);
+  assert.match(adminReliabilityMigration, /'safe_debug_bundle'/);
+  assert.match(adminReliabilityMigration, /'synthetic_monitoring'/);
+  assert.match(adminReliabilityMigration, /'release_gate'/);
+  assert.match(adminReliabilityMigration, /'team_training'/);
+  assert.match(adminReliabilityMigration, /create table if not exists public\.admin_internal_support_cases/);
+  assert.match(adminReliabilityMigration, /create table if not exists public\.team_training_progress/);
+  assert.match(adminReliabilityMigration, /\('047', 'admin_reliability_training', 'migration'\)/);
+  assert.match(schema, /\('047', 'admin_reliability_training', 'bootstrap'\)/);
+});
+
+test('database supports admin governance controls for config incidents evidence releases and dependencies', () => {
+  assert.match(adminGovernanceMigration, /create table if not exists public\.admin_governance_snapshots/);
+  assert.match(adminGovernanceMigration, /save_admin_governance_snapshot/);
+  assert.match(adminGovernanceMigration, /'config_governance'/);
+  assert.match(adminGovernanceMigration, /'change_risk'/);
+  assert.match(adminGovernanceMigration, /'operational_debt'/);
+  assert.match(adminGovernanceMigration, /'major_incident_book'/);
+  assert.match(adminGovernanceMigration, /'evidence_engine'/);
+  assert.match(adminGovernanceMigration, /'release_quality'/);
+  assert.match(adminGovernanceMigration, /'critical_dependencies'/);
+  assert.match(adminGovernanceMigration, /'evidence_retention'/);
+  assert.match(adminGovernanceMigration, /create table if not exists public\.admin_config_change_records/);
+  assert.match(adminGovernanceMigration, /create table if not exists public\.major_incident_records/);
+  assert.match(adminGovernanceMigration, /create table if not exists public\.evidence_retention_policies/);
+  assert.match(adminGovernanceMigration, /\('048', 'admin_governance_controls', 'migration'\)/);
+  assert.match(schema, /\('048', 'admin_governance_controls', 'bootstrap'\)/);
+});
+
+test('database supports admin financial control for inventory cash goals emergency and duplicate detection', () => {
+  assert.match(adminFinancialControlMigration, /create table if not exists public\.admin_financial_control_snapshots/);
+  assert.match(adminFinancialControlMigration, /save_admin_financial_control_snapshot/);
+  assert.match(adminFinancialControlMigration, /'inventory_ledger'/);
+  assert.match(adminFinancialControlMigration, /'inventory_valuation'/);
+  assert.match(adminFinancialControlMigration, /'cost_center'/);
+  assert.match(adminFinancialControlMigration, /'product_profitability'/);
+  assert.match(adminFinancialControlMigration, /'projected_cash_control'/);
+  assert.match(adminFinancialControlMigration, /'goals_bonus'/);
+  assert.match(adminFinancialControlMigration, /'emergency_mode'/);
+  assert.match(adminFinancialControlMigration, /'duplicate_control'/);
+  assert.match(adminFinancialControlMigration, /create table if not exists public\.inventory_ledger_entries/);
+  assert.match(adminFinancialControlMigration, /create table if not exists public\.cost_center_entries/);
+  assert.match(adminFinancialControlMigration, /create table if not exists public\.team_goal_periods/);
+  assert.match(adminFinancialControlMigration, /create table if not exists public\.duplicate_review_cases/);
+  assert.match(adminFinancialControlMigration, /\('049', 'admin_financial_control', 'migration'\)/);
+  assert.match(schema, /\('049', 'admin_financial_control', 'bootstrap'\)/);
 });

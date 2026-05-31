@@ -1,4 +1,5 @@
 import type { AdminRole } from './adminAuthService';
+import { normalizeStoreId } from '../utils/multiStore';
 import { isSupabaseConfigured, supabaseFetch } from './supabaseClient';
 import { readJsonStorage, writeJsonStorage } from './storageService';
 
@@ -8,12 +9,14 @@ export type AdminTeamMember = {
   createdAt: string;
   email: string;
   role: AdminRole;
+  storeId?: string;
 };
 
 type SupabaseAdminTeamMember = {
   created_at: string;
   email: string;
   role: AdminRole | null;
+  store_id?: string | null;
 };
 
 const fallbackTeam: AdminTeamMember[] = [
@@ -21,26 +24,31 @@ const fallbackTeam: AdminTeamMember[] = [
     createdAt: new Date().toISOString(),
     email: 'dueno@mayda.local',
     role: 'owner',
+    storeId: 'main',
   },
   {
     createdAt: new Date().toISOString(),
     email: 'ventas@mayda.local',
     role: 'seller',
+    storeId: 'main',
   },
   {
     createdAt: new Date().toISOString(),
     email: 'caja@mayda.local',
     role: 'cashier',
+    storeId: 'main',
   },
   {
     createdAt: new Date().toISOString(),
     email: 'reparto@mayda.local',
     role: 'courier',
+    storeId: 'main',
   },
   {
     createdAt: new Date().toISOString(),
     email: 'contabilidad@mayda.local',
     role: 'accountant',
+    storeId: 'main',
   },
 ];
 
@@ -48,12 +56,14 @@ const fromSupabaseMember = (member: SupabaseAdminTeamMember): AdminTeamMember =>
   createdAt: member.created_at,
   email: member.email,
   role: member.role ?? 'seller',
+  storeId: normalizeStoreId(member.store_id),
 });
 
 const toSupabaseMember = (member: AdminTeamMember) => ({
   created_at: member.createdAt,
   email: member.email,
   role: member.role,
+  store_id: normalizeStoreId(member.storeId),
 });
 
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
@@ -74,7 +84,7 @@ const loadLocalTeamMembers = async () => {
     return fallbackTeam;
   }
 
-  return sortTeam(storedMembers);
+  return sortTeam(storedMembers.map((member) => ({ ...member, storeId: normalizeStoreId(member.storeId) })));
 };
 
 const saveLocalTeamMembers = async (members: AdminTeamMember[]) => {
@@ -97,7 +107,7 @@ export const loadAdminTeamMembers = async () => {
   return loadLocalTeamMembers();
 };
 
-export const saveAdminTeamMember = async (email: string, role: AdminRole) => {
+export const saveAdminTeamMember = async (email: string, role: AdminRole, storeId?: string) => {
   const normalizedEmail = normalizeEmail(email);
   const currentMembers = await loadLocalTeamMembers();
   const existingMember = currentMembers.find((member) => member.email === normalizedEmail);
@@ -105,6 +115,7 @@ export const saveAdminTeamMember = async (email: string, role: AdminRole) => {
     createdAt: existingMember?.createdAt ?? new Date().toISOString(),
     email: normalizedEmail,
     role,
+    storeId: normalizeStoreId(storeId ?? existingMember?.storeId),
   };
   const nextMembers = currentMembers.some((member) => member.email === normalizedEmail)
     ? currentMembers.map((member) => (member.email === normalizedEmail ? nextMember : member))

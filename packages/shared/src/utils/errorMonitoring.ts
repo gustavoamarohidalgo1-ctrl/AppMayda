@@ -28,6 +28,26 @@ export type AppErrorEvent = {
   stack?: string;
 };
 
+const truncateErrorMetadata = (value: string | undefined, maxLength: number) => {
+  const normalizedValue = value?.trim() ?? '';
+
+  return normalizedValue.length > maxLength ? normalizedValue.slice(0, maxLength) : normalizedValue;
+};
+
+export const createErrorBoundaryMetadata = ({
+  componentStack,
+  errorId,
+  retryCount,
+}: {
+  componentStack?: string;
+  errorId: string;
+  retryCount: number;
+}): Record<string, AppErrorMetadataValue> => ({
+  boundaryErrorId: truncateErrorMetadata(errorId, 120),
+  componentStack: truncateErrorMetadata(componentStack, 1600),
+  retryCount,
+});
+
 export const summarizeAppErrorEvents = (events: AppErrorEvent[]) => {
   const unresolved = events.filter((event) => event.severity !== 'warning').length;
   const lastEvent = events[0];

@@ -1,75 +1,27 @@
-const fs = require('fs');
 const path = require('path');
+const {
+  getEnvValue,
+  loadProjectEnv,
+  printValidationResult,
+  validateHealthCronEnv,
+} = require('./env-validation');
 
 const rootDir = path.resolve(__dirname, '..');
-const envPath = path.join(rootDir, '.env');
-
-const parseEnvFile = (filePath) => {
-  if (!fs.existsSync(filePath)) {
-    return {};
-  }
-
-  return fs
-    .readFileSync(filePath, 'utf8')
-    .split(/\r?\n/)
-    .reduce((values, rawLine) => {
-      const line = rawLine.trim();
-
-      if (!line || line.startsWith('#')) {
-        return values;
-      }
-
-      const separatorIndex = line.indexOf('=');
-
-      if (separatorIndex === -1) {
-        return values;
-      }
-
-      const key = line.slice(0, separatorIndex).trim();
-      const value = line.slice(separatorIndex + 1).trim().replace(/^['"]|['"]$/g, '');
-
-      if (key) {
-        values[key] = value;
-      }
-
-      return values;
-    }, {});
-};
-
-const env = { ...parseEnvFile(envPath), ...process.env };
-const getEnv = (key) => String(env[key] ?? '').trim();
+const { env } = loadProjectEnv(rootDir);
+const getEnv = (key) => getEnvValue(env, key);
 const supabaseUrl = getEnv('EXPO_PUBLIC_SUPABASE_URL').replace(/\/$/, '');
 const anonKey = getEnv('EXPO_PUBLIC_SUPABASE_ANON_KEY');
 const healthSecret = getEnv('APPMAYDA_HEALTH_CHECK_SECRET');
-const channels = getEnv('APPMAYDA_HEALTH_ALERT_CHANNELS')
-  .split(',')
-  .map((channel) => channel.trim())
-  .filter(Boolean);
-const failures = [];
-
-if (!supabaseUrl) {
-  failures.push('EXPO_PUBLIC_SUPABASE_URL apunta al proyecto Supabase que ejecuta la Edge Function.');
-}
-
-if (!anonKey) {
-  failures.push('EXPO_PUBLIC_SUPABASE_ANON_KEY es necesaria para llamar functions/v1.');
-}
-
-if (!healthSecret) {
-  failures.push('APPMAYDA_HEALTH_CHECK_SECRET debe coincidir con el secreto configurado en Supabase.');
-}
-
-if (supabaseUrl && !/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(supabaseUrl)) {
-  failures.push('EXPO_PUBLIC_SUPABASE_URL debe ser una URL HTTPS valida de Supabase.');
-}
+const { channels, result: envValidation } = validateHealthCronEnv(env);
 
 if (typeof fetch !== 'function') {
-  failures.push('Este script requiere Node 20 con fetch global.');
+  envValidation.failures.push('Este script requiere Node 20 con fetch global.');
 }
 
-if (failures.length > 0) {
-  console.error('Operational health check failed before network calls:');
-  failures.forEach((failure) => console.error(`- ${failure}`));
+if (!printValidationResult({
+  failureTitle: 'Operational health check failed before network calls:',
+  result: envValidation,
+})) {
   process.exit(1);
 }
 

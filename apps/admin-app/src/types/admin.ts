@@ -8,6 +8,7 @@ import type {
   AuditEntityType,
   CustomerCrmInsight,
   CustomerCrmTag,
+  CriticalApprovalRequirement,
   PaymentMethod,
   StrongConfirmationAction,
 } from '@appmayda/shared/admin';
@@ -96,8 +97,14 @@ export type StrongConfirmationRequest = {
   entityId: string;
   entityType: AuditEntityType;
   message: string;
-  onConfirm: () => Promise<void>;
+  minimumReasonLength?: number;
+  onConfirm: (approvalReason?: string) => Promise<void>;
+  approvalRequirement?: CriticalApprovalRequirement;
   phrase: string;
+  reasonLabel?: string;
+  reasonRequired?: boolean;
+  requiresRemote?: boolean;
+  requiresOwnerApproval?: boolean;
   title: string;
 };
 
@@ -115,11 +122,14 @@ export type ProductDraft = {
   unit: string;
   tag: string;
   active: boolean;
+  barcode: string;
 };
 
 export type PurchaseDraft = {
   expectedAt: string;
   note: string;
+  paidAmount: string;
+  paymentNote: string;
   productId: string;
   quantity: string;
   supplierName: string;

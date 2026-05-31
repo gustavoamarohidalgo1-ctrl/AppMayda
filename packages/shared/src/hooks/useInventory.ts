@@ -5,6 +5,7 @@ import {
   ADMIN_PRODUCT_PAGE_SIZE,
   filterIndexedAdminProducts,
   indexAdminProducts,
+  isProductArchived,
   paginateItems,
   type AdminProductFilter,
   type AdminProductSort,
@@ -43,18 +44,21 @@ export const useInventory = ({
   }, [productFilter, productSearchTerm, productSort, selectedCategoryId]);
 
   const lowStockProducts = useMemo(() => {
-    return products.filter((product) => product.active && product.stock <= (product.minStock ?? 5));
+    return products.filter((product) => product.active && !isProductArchived(product) && product.stock <= (product.minStock ?? 5));
   }, [products]);
 
   const criticalStockProducts = useMemo(() => {
     return products.filter((product) => {
       const criticalThreshold = Math.max(1, Math.floor((product.minStock ?? 5) / 2));
 
-      return product.active && product.stock <= criticalThreshold;
+      return product.active && !isProductArchived(product) && product.stock <= criticalThreshold;
     });
   }, [products]);
 
-  const stockRiskProducts = useMemo(() => buildInventoryRiskProducts(products), [products]);
+  const stockRiskProducts = useMemo(
+    () => buildInventoryRiskProducts(products.filter((product) => !isProductArchived(product))),
+    [products],
+  );
 
   const inventoryReconciliation = useMemo(
     () =>
@@ -69,7 +73,7 @@ export const useInventory = ({
 
   const topProducts = useMemo(() => {
     return [...products]
-      .filter((product) => product.active)
+      .filter((product) => product.active && !isProductArchived(product))
       .sort((a, b) => (b.soldCount ?? 0) - (a.soldCount ?? 0))
       .slice(0, 4);
   }, [products]);
@@ -98,8 +102,12 @@ export const useInventory = ({
       {},
     );
 
-    counts.all = products.length;
+    counts.all = products.filter((product) => !isProductArchived(product)).length;
     products.forEach((product) => {
+      if (isProductArchived(product)) {
+        return;
+      }
+
       counts[product.categoryId] = (counts[product.categoryId] ?? 0) + 1;
     });
 

@@ -5,6 +5,7 @@ import type { AdminOrder } from '../packages/shared/src/services/adminOrderServi
 import {
   buildCourierDispatchGroups,
   buildCourierDispatchSummary,
+  buildCourierRoutePlan,
   getCourierDispatchEtaMinutes,
   getCourierDispatchPriority,
 } from '../packages/shared/src/utils/courierDispatch';
@@ -87,4 +88,25 @@ test('courier ETA defaults follow delivery zone distance', () => {
   assert.equal(getCourierDispatchEtaMinutes('near'), 15);
   assert.equal(getCourierDispatchEtaMinutes('standard'), 25);
   assert.equal(getCourierDispatchEtaMinutes('extended'), 40);
+});
+
+test('courier route plan suggests least loaded courier and daily cash report', () => {
+  const plan = buildCourierRoutePlan({
+    couriers: [
+      { email: 'ana@mayda.test', role: 'courier' },
+      { email: 'luis@mayda.test', role: 'courier' },
+    ],
+    now: new Date('2026-05-24T18:00:00.000Z'),
+    orders: [
+      { ...baseOrder, courierEmail: 'ana@mayda.test', id: 'MYD-ASSIGNED', paymentMethod: 'Efectivo', total: 40 },
+      { ...baseOrder, courierEmail: undefined, id: 'MYD-UNASSIGNED', paymentMethod: 'Yape', total: 30 },
+    ],
+  });
+
+  const unassigned = plan.routes.flatMap((route) => route.orders).find((order) => order.order.id === 'MYD-UNASSIGNED');
+  const ana = plan.courierWorkloads.find((workload) => workload.courierEmail === 'ana@mayda.test');
+
+  assert.equal(unassigned?.suggestedCourierEmail, 'luis@mayda.test');
+  assert.equal(plan.summary.unassignedReadyCount, 1);
+  assert.equal(ana?.cashToCollect, 40);
 });

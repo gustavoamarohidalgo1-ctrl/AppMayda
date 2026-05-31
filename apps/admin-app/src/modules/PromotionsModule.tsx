@@ -2,9 +2,10 @@ import type { ComponentProps, ComponentType, Dispatch, ReactNode, SetStateAction
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { MessageCircle, Plus, Tag, Trash2 } from 'lucide-react-native';
 
-import type { Category, CustomerCrmTag, CustomerMarketingSummary, Product, WeeklyMarketingCalendarItem } from '@appmayda/shared/admin';
+import type { AdvancedPromotionReport, CampaignAttributionReport, Category, CustomerCrmTag, CustomerMarketingSummary, Product, PromotionExperimentReport, WeeklyMarketingCalendarItem } from '@appmayda/shared/admin';
 import { formatCurrency } from '@appmayda/shared/admin';
 import { getCustomerCrmTagLabel } from '@appmayda/shared/admin';
+import type { PromotionMarginGuardReport } from '@appmayda/shared/admin';
 import type { PromoCombo, PromotionSettings } from '@appmayda/shared/catalog';
 import type { AdminStyles, CategoryDraft, ComboDraft } from '../types/admin';
 
@@ -12,7 +13,9 @@ type AdminFieldComponent = ComponentType<ComponentProps<typeof TextInput> & { la
 
 export type PromotionsModuleProps = {
   AdminField: AdminFieldComponent;
+  advancedPromotionReport: AdvancedPromotionReport;
   adminCategories: Category[];
+  campaignAttributionReport: CampaignAttributionReport;
   canManagePromotions: boolean;
   categoryDraft: CategoryDraft;
   comboDraft: ComboDraft;
@@ -21,6 +24,8 @@ export type PromotionsModuleProps = {
   loading: ReactNode;
   openSegmentCampaign: (segment: CustomerCrmTag) => void;
   products: Product[];
+  promotionExperimentReport: PromotionExperimentReport;
+  promotionMarginGuard: PromotionMarginGuardReport;
   promotions: PromotionSettings | null;
   removeCategory: (categoryId: string) => void;
   removeCombo: (comboId: string) => void;
@@ -49,7 +54,9 @@ export type PromotionsModuleProps = {
 
 export function PromotionsModule({
   AdminField,
+  advancedPromotionReport,
   adminCategories,
+  campaignAttributionReport,
   canManagePromotions,
   categoryDraft,
   comboDraft,
@@ -58,6 +65,8 @@ export function PromotionsModule({
   loading,
   openSegmentCampaign,
   products,
+  promotionExperimentReport,
+  promotionMarginGuard,
   promotions,
   removeCategory,
   removeCombo,
@@ -94,6 +103,14 @@ export function PromotionsModule({
         </View>
         <Tag color="#0f766e" size={22} strokeWidth={2.5} />
       </View>
+
+      <PromotionMarginGuardPanel report={promotionMarginGuard} styles={styles} />
+
+      <AdvancedPromotionEnginePanel report={advancedPromotionReport} styles={styles} />
+
+      <PromotionExperimentPanel report={promotionExperimentReport} styles={styles} />
+
+      <CampaignAttributionPanel report={campaignAttributionReport} styles={styles} />
 
       <View style={styles.analyticsPanel}>
         <View style={styles.analyticsHeader}>
@@ -278,6 +295,307 @@ export function PromotionsModule({
         onSaveCategory={saveCategoryDraft}
       />
     </ScrollView>
+  );
+}
+
+function PromotionMarginGuardPanel({
+  report,
+  styles,
+}: {
+  report: PromotionMarginGuardReport;
+  styles: AdminStyles;
+}) {
+  const formatPercent = (value: number | null) => (value === null ? 's/c' : `${Math.round(value * 100)}%`);
+
+  return (
+    <View style={styles.analyticsPanel}>
+      <View style={styles.analyticsHeader}>
+        <View>
+          <Text style={styles.controlKicker}>Guardia de margen</Text>
+          <Text style={styles.controlTitle}>Promos sin perdida</Text>
+        </View>
+        <Text style={styles.panelCount}>{report.summary.blockedCount}</Text>
+      </View>
+      <View style={styles.controlGrid}>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Bloqueadas</Text>
+          <Text style={styles.controlValue}>{report.summary.blockedCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Revision</Text>
+          <Text style={styles.controlValue}>{report.summary.reviewCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Combos activos</Text>
+          <Text style={styles.controlValue}>{report.summary.activeComboCount}</Text>
+        </View>
+      </View>
+
+      {report.lines.length > 0 ? (
+        <View style={styles.diagnosticsList}>
+          {report.lines.slice(0, 6).map((line) => (
+            <View key={`${line.type}-${line.id}`} style={styles.reportLine}>
+              <View style={styles.reportCopy}>
+                <Text numberOfLines={1} style={styles.reportName}>{line.label}</Text>
+                <Text style={styles.reportMeta}>
+                  {line.type === 'combo' ? 'Combo' : line.type === 'coupon' ? 'Cupon' : 'Oferta'} · margen {formatPercent(line.marginRate)}
+                </Text>
+                <Text style={styles.reportMeta}>
+                  {line.reason} · minimo {formatCurrency(line.minAllowedPrice)}
+                </Text>
+              </View>
+              <Text style={line.status === 'blocked' ? styles.reportWarning : styles.reportProfit}>
+                {line.status === 'blocked' ? 'Bloqueo' : 'Revision'}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={styles.emptyInlineText}>Promociones, combos y ofertas sin alertas de margen.</Text>
+      )}
+    </View>
+  );
+}
+
+function AdvancedPromotionEnginePanel({
+  report,
+  styles,
+}: {
+  report: AdvancedPromotionReport;
+  styles: AdminStyles;
+}) {
+  const formatPercent = (value: number | null) => (value === null ? 's/c' : `${Math.round(value * 100)}%`);
+
+  return (
+    <View style={styles.analyticsPanel}>
+      <View style={styles.analyticsHeader}>
+        <View>
+          <Text style={styles.controlKicker}>Motor avanzado</Text>
+          <Text style={styles.controlTitle}>2x1, volumen, horario y CRM</Text>
+        </View>
+        <Text style={styles.panelCount}>{report.summary.readyCount}</Text>
+      </View>
+      <View style={styles.controlGrid}>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>2x1 viables</Text>
+          <Text style={styles.controlValue}>{report.summary.twoForOneCandidateCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Volumen</Text>
+          <Text style={styles.controlValue}>{report.summary.volumeDiscountCandidateCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Sucursales</Text>
+          <Text style={styles.controlValue}>{report.summary.storeScopedRuleCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>CRM</Text>
+          <Text style={styles.controlValue}>{report.summary.crmSegmentRuleCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Bloqueos</Text>
+          <Text style={styles.controlValue}>{report.summary.blockedCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Activas</Text>
+          <Text style={styles.controlValue}>{report.summary.activeRuleCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Stock limite</Text>
+          <Text style={styles.controlValue}>{report.summary.stockLimitedCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Auto bloqueo</Text>
+          <Text style={styles.controlValue}>{report.summary.autoBlockedCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Cupon CRM</Text>
+          <Text style={styles.controlValue}>{report.summary.segmentCouponCount}</Text>
+        </View>
+      </View>
+
+      {report.signals.length > 0 ? (
+        <View style={styles.diagnosticsList}>
+          {report.signals.slice(0, 8).map((signal) => (
+            <View key={signal.id} style={styles.reportLine}>
+              <View style={styles.reportCopy}>
+                <Text numberOfLines={1} style={styles.reportName}>{signal.label}</Text>
+                <Text style={styles.reportMeta}>
+                  {signal.kind.replace(/_/g, ' ')} · margen {formatPercent(signal.marginRate)}
+                  {signal.storeId ? ` · ${signal.storeId}` : ''}
+                </Text>
+                <Text style={styles.reportMeta}>
+                  {signal.detail}{signal.maxStockToCommit > 0 ? ` · limite ${signal.maxStockToCommit}` : ''}
+                </Text>
+                {signal.autoBlockReason ? (
+                  <Text style={styles.reportMeta}>{signal.autoBlockReason}</Text>
+                ) : null}
+              </View>
+              <View style={styles.reportAmounts}>
+                <Text style={signal.status === 'blocked' ? styles.reportWarning : styles.reportProfit}>
+                  {signal.status}
+                </Text>
+                <Text style={styles.reportRevenue}>{formatCurrency(signal.revenueFloor)}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={styles.emptyInlineText}>Aun no hay senales avanzadas de promocion.</Text>
+      )}
+    </View>
+  );
+}
+
+function PromotionExperimentPanel({
+  report,
+  styles,
+}: {
+  report: PromotionExperimentReport;
+  styles: AdminStyles;
+}) {
+  const formatPercent = (value: number) => `${Math.round(value * 100)}%`;
+
+  return (
+    <View style={styles.analyticsPanel} testID="admin-promotion-ab-experiments">
+      <View style={styles.analyticsHeader}>
+        <View>
+          <Text style={styles.controlKicker}>Experimentos A/B</Text>
+          <Text style={styles.controlTitle}>Control, margen y recompra</Text>
+        </View>
+        <Text style={styles.panelCount}>{report.summary.scaleCount}</Text>
+      </View>
+      <View style={styles.controlGrid}>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Escalar</Text>
+          <Text style={styles.controlValue}>{report.summary.scaleCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Pausar</Text>
+          <Text style={styles.controlValue}>{report.summary.stopCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Muestra</Text>
+          <Text style={styles.controlValue}>{report.summary.testOrderCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Control</Text>
+          <Text style={styles.controlValue}>{report.summary.controlOrderCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Margen</Text>
+          <Text style={styles.controlValue}>{formatPercent(report.summary.averageMarginDelta)}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Recompra</Text>
+          <Text style={styles.controlValue}>{formatPercent(report.summary.averageRepurchaseDelta)}</Text>
+        </View>
+      </View>
+
+      {report.lines.length > 0 ? (
+        <View style={styles.diagnosticsList}>
+          {report.lines.slice(0, 7).map((line) => (
+            <View key={line.id} style={styles.reportLine}>
+              <View style={styles.reportCopy}>
+                <Text numberOfLines={1} style={styles.reportName}>{line.label}</Text>
+                <Text style={styles.reportMeta}>
+                  {line.scope} · test {line.testOrderCount} vs control {line.controlOrderCount} · margen {formatPercent(line.marginDelta)}
+                </Text>
+                <Text style={styles.reportMeta}>
+                  ticket {formatCurrency(line.averageTicketDelta)} · recompra {formatPercent(line.repurchaseDelta)} · quiebres {line.stockoutCount} · reclamos {line.claimCount}
+                </Text>
+                <Text style={styles.reportMeta}>{line.recommendation}</Text>
+              </View>
+              <Text style={line.status === 'stop' ? styles.reportWarning : styles.reportProfit}>
+                {line.status}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={styles.emptyInlineText}>Aun no hay muestra suficiente para experimentos por producto, segmento o sucursal.</Text>
+      )}
+    </View>
+  );
+}
+
+function CampaignAttributionPanel({
+  report,
+  styles,
+}: {
+  report: CampaignAttributionReport;
+  styles: AdminStyles;
+}) {
+  const statusLabel: Record<CampaignAttributionReport['lines'][number]['status'], string> = {
+    pause: 'pausar',
+    scale: 'escalar',
+    watch: 'mirar',
+  };
+  const formatPercent = (value: number) => `${Math.round(value * 100)}%`;
+
+  return (
+    <View style={styles.analyticsPanel} testID="admin-campaign-attribution">
+      <View style={styles.analyticsHeader}>
+        <View>
+          <Text style={styles.controlKicker}>Atribucion comercial</Text>
+          <Text style={styles.controlTitle}>Campanas, WhatsApp y margen</Text>
+        </View>
+        <Text style={styles.panelCount}>{report.summary.scaleCount}</Text>
+      </View>
+      <View style={styles.controlGrid}>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Ventas</Text>
+          <Text style={styles.controlValue}>{formatCurrency(report.summary.attributedRevenue)}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Ordenes</Text>
+          <Text style={styles.controlValue}>{report.summary.orderCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Mensajes</Text>
+          <Text style={styles.controlValue}>{report.summary.messageCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Recompra</Text>
+          <Text style={styles.controlValue}>{report.summary.repurchaseCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Escalar</Text>
+          <Text style={styles.controlValue}>{report.summary.scaleCount}</Text>
+        </View>
+        <View style={styles.controlItem}>
+          <Text style={styles.controlLabel}>Pausar</Text>
+          <Text style={styles.controlValue}>{report.summary.pauseCount}</Text>
+        </View>
+      </View>
+
+      {report.lines.length > 0 ? (
+        <View style={styles.diagnosticsList}>
+          {report.lines.slice(0, 7).map((line) => (
+            <View key={`campaign-attribution-${line.id}`} style={styles.reportLine}>
+              <View style={styles.reportCopy}>
+                <Text numberOfLines={1} style={styles.reportName}>{line.label}</Text>
+                <Text style={styles.reportMeta}>
+                  {line.scope.replace(/_/g, ' ')} · ordenes {line.orderCount} · mensajes {line.messageCount} · margen {formatPercent(line.marginRate)}
+                </Text>
+                <Text style={styles.reportMeta}>
+                  cupon {line.couponOrderCount} · recompra {line.repurchaseCount} · reclamos {line.claimCount}
+                </Text>
+                <Text style={styles.reportMeta}>{line.recommendation}</Text>
+              </View>
+              <View style={styles.reportAmounts}>
+                <Text style={line.status === 'pause' ? styles.reportWarning : styles.reportProfit}>
+                  {statusLabel[line.status]}
+                </Text>
+                <Text style={styles.reportRevenue}>{formatCurrency(line.revenue)}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={styles.emptyInlineText}>Aun no hay campanas o mensajes atribuibles.</Text>
+      )}
+    </View>
   );
 }
 

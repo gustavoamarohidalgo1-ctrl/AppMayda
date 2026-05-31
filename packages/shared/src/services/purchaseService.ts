@@ -3,6 +3,7 @@ import {
   sortPurchaseEntries,
   type PurchaseEntry,
 } from '../utils/purchasePlanning';
+import { normalizeStoreId } from '../utils/multiStore';
 import { getReadableSyncError } from '../utils/syncCenter';
 import { upsertOutboxEntry } from './outboxService';
 import { isSupabaseConfigured, supabaseFetch } from './supabaseClient';
@@ -64,6 +65,7 @@ export const savePurchaseEntry = async (entry: PurchaseEntry) => {
           product_id: normalizedEntry.productId,
           product_name: normalizedEntry.productName,
           quantity: normalizedEntry.quantity,
+          store_id: normalizeStoreId(normalizedEntry.storeId),
           supplier_name: normalizedEntry.supplierName,
           unit_cost: normalizedEntry.unitCost,
         },

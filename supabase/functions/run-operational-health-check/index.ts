@@ -48,7 +48,7 @@ type DeliveryResult = {
   status: 'failed' | 'sent' | 'skipped';
 };
 
-const EXPECTED_SCHEMA_MIGRATION_VERSION = '033';
+const EXPECTED_SCHEMA_MIGRATION_VERSION = '049';
 const DEFAULT_ALERT_CHANNELS: AlertChannel[] = ['webhook', 'slack', 'email', 'whatsapp'];
 
 const corsHeaders = {

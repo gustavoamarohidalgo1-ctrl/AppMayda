@@ -1,4 +1,5 @@
 import type { OrderStatus, PaymentStatus } from '../types/shop';
+import { normalizeStoreId } from './multiStore';
 
 export type AdminRpcRequestOptions = {
   body?: unknown;
@@ -60,6 +61,7 @@ type CashClosureRpcInput = {
   }>;
   shiftId?: string;
   snapshot?: unknown;
+  storeId?: string;
 };
 
 const getReadableRpcError = (error: unknown) => {
@@ -91,6 +93,7 @@ export const createCashClosureRpcBody = (closure: CashClosureRpcInput) => ({
     difference: closure.difference,
     difference_reason: closure.differenceReason,
     expected_total: closure.expectedTotal,
+    id: closure.id,
     notes: closure.notes,
     opened_at: closure.openedAt,
     opened_by: closure.openedBy,
@@ -103,6 +106,7 @@ export const createCashClosureRpcBody = (closure: CashClosureRpcInput) => ({
     })),
     shift_id: closure.shiftId,
     snapshot: closure.snapshot ?? null,
+    store_id: normalizeStoreId(closure.storeId),
   },
 });
 
@@ -288,18 +292,27 @@ export const syncStockAdjustmentRpc = async (
     productName,
     quantityDelta,
     reason,
+    storeId,
   }: {
     clientActionId?: string;
     productId: string;
     productName: string;
     quantityDelta: number;
     reason: string;
+    storeId?: string;
   },
   dependencies: AdminRpcSyncDependencies,
 ): Promise<AdminRpcSyncResult> => {
   const action: AdminRpcOutboxAction = 'admin_stock_adjustment';
   const nextClientActionId = clientActionId ?? createClientActionId(action, productId);
-  const payload = { clientActionId: nextClientActionId, productId, productName, quantityDelta, reason };
+  const payload = {
+    clientActionId: nextClientActionId,
+    productId,
+    productName,
+    quantityDelta,
+    reason,
+    ...(storeId ? { storeId: normalizeStoreId(storeId) } : {}),
+  };
 
   if (!dependencies.isSupabaseConfigured()) {
     return { action, mode: 'local' };

@@ -2,7 +2,13 @@ import type { DeliveryMethod, OrderStatus, PaymentMethod, PaymentStatus } from '
 import { syncCashCloseRpc } from '../utils/adminRpcSync';
 import type { OperatingExpense } from '../utils/accounting';
 import { sumOperatingExpenses } from '../utils/accounting';
-import { calculateCashCloseDraft, createBusinessDateKey, type CashClosePaymentInput, type CashShift } from '../utils/cashClose';
+import {
+  calculateCashCloseDraft,
+  createBusinessDateKey,
+  type CashClosePaymentInput,
+  type CashShift,
+} from '../utils/cashClose';
+import { DEFAULT_STORE_ID, isSameStore, normalizeStoreId } from '../utils/multiStore';
 import { upsertOutboxEntry } from './outboxService';
 import { isSupabaseConfigured, supabaseFetch } from './supabaseClient';
 import { readJsonStorage, writeJsonStorage } from './storageService';
@@ -11,7 +17,12 @@ import { appendSyncEvent } from './syncCenterService';
 const CASH_CLOSURES_STORAGE_KEY = '@appmayda/cash-closures';
 const CASH_SHIFTS_STORAGE_KEY = '@appmayda/cash-shifts';
 
-export type { CashShift, CashShiftStatus } from '../utils/cashClose';
+export type {
+  CashShift,
+  CashShiftStatus,
+  CashShiftWorkflowEvent,
+  CashShiftWorkflowStatus,
+} from '../utils/cashClose';
 
 export type CashClosure = {
   businessDate: string;
@@ -31,6 +42,7 @@ export type CashClosure = {
   payments: Array<CashClosePaymentInput & { difference: number }>;
   shiftId?: string;
   snapshot?: CashClosureSnapshot;
+  storeId?: string;
 };
 
 export type CashClosureSnapshotOrder = {
@@ -50,6 +62,7 @@ export type CashClosureSnapshotOrder = {
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
   status: OrderStatus;
+  storeId?: string;
   subtotal?: number;
   total: number;
 };
@@ -85,6 +98,7 @@ export const createCashClosure = ({
   shiftId,
   snapshot,
   expenses = [],
+  storeId = DEFAULT_STORE_ID,
 }: {
   businessDate?: string;
   closedAt?: string;
@@ -98,9 +112,11 @@ export const createCashClosure = ({
   shiftId?: string;
   snapshot?: CashClosureSnapshot;
   expenses?: OperatingExpense[];
+  storeId?: string;
 }): CashClosure => {
   const draft = calculateCashCloseDraft(payments);
   const expenseTotal = sumOperatingExpenses(expenses);
+  const normalizedStoreId = normalizeStoreId(storeId);
 
   return {
     businessDate,
@@ -112,7 +128,7 @@ export const createCashClosure = ({
     expectedTotal: draft.expectedTotal,
     expenseTotal,
     expenses,
-    id: `cash-${businessDate}`,
+    id: normalizedStoreId === DEFAULT_STORE_ID ? `cash-${businessDate}` : `cash-${normalizedStoreId}-${businessDate}`,
     notes: notes.trim(),
     openedAt,
     openedBy,
@@ -120,6 +136,7 @@ export const createCashClosure = ({
     payments: draft.payments,
     shiftId,
     snapshot,
+    storeId: normalizedStoreId,
   };
 };
 
@@ -127,11 +144,17 @@ export const createCashClosureSnapshot = (
   orders: CashClosureSnapshotOrder[],
   generatedAt = new Date().toISOString(),
   expenses: OperatingExpense[] = [],
+  storeId = DEFAULT_STORE_ID,
 ): CashClosureSnapshot => {
   const generatedDate = new Date(generatedAt);
   const businessDayKey = generatedDate.toDateString();
+  const normalizedStoreId = normalizeStoreId(storeId);
   const snapshotOrders = orders
-    .filter((order) => new Date(order.createdAt).toDateString() === businessDayKey)
+    .filter(
+      (order) =>
+        new Date(order.createdAt).toDateString() === businessDayKey &&
+        isSameStore(order.storeId, normalizedStoreId),
+    )
     .map((order) => ({
       createdAt: order.createdAt,
       customerName: order.customerName,
@@ -149,6 +172,7 @@ export const createCashClosureSnapshot = (
       paymentMethod: order.paymentMethod,
       paymentStatus: order.paymentStatus,
       status: order.status,
+      storeId: normalizeStoreId(order.storeId),
       subtotal: order.subtotal ?? order.total,
       total: order.total,
     }));
@@ -189,8 +213,22 @@ export const createCashClosureSnapshot = (
   };
 };
 
-export const loadCashClosures = async () => readJsonStorage<CashClosure[]>(CASH_CLOSURES_STORAGE_KEY, []);
-export const loadCashShifts = async () => readJsonStorage<CashShift[]>(CASH_SHIFTS_STORAGE_KEY, []);
+export const loadCashClosures = async () => {
+  const closures = await readJsonStorage<CashClosure[]>(CASH_CLOSURES_STORAGE_KEY, []);
+
+  return closures.map((closure) => ({
+    ...closure,
+    storeId: normalizeStoreId(closure.storeId),
+  }));
+};
+export const loadCashShifts = async () => {
+  const shifts = await readJsonStorage<CashShift[]>(CASH_SHIFTS_STORAGE_KEY, []);
+
+  return shifts.map((shift) => ({
+    ...shift,
+    storeId: normalizeStoreId(shift.storeId),
+  }));
+};
 
 export const saveCashShifts = async (shifts: CashShift[]) =>
   writeJsonStorage(CASH_SHIFTS_STORAGE_KEY, shifts.slice(0, 120));
@@ -218,10 +256,12 @@ export const buildCashClosureFromExpected = ({
   countedByMethod,
   expectedByMethod,
   notes,
+  storeId,
 }: {
   countedByMethod: Record<PaymentMethod, number>;
   expectedByMethod: Record<PaymentMethod, number>;
   notes?: string;
+  storeId?: string;
 }) =>
   createCashClosure({
     notes,
@@ -230,4 +270,5 @@ export const buildCashClosureFromExpected = ({
       expectedTotal: expectedByMethod[method] ?? 0,
       method,
     })),
+    storeId,
   });

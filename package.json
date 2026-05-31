@@ -12,10 +12,11 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings=0",
     "test": "npm run test:domain",
     "test:domain": "node scripts/run-domain-tests.js",
     "quality:rules": "node scripts/verify-business-rules.js",
-    "validate": "npm run typecheck && npm run admin:typecheck && npm run test:domain && npm run quality:rules",
+    "validate": "npm run typecheck && npm run admin:typecheck && npm run lint && npm run test:domain && npm run quality:rules",
     "admin:start": "npm --workspace appmayda-admin run start",
     "admin:web": "npm run admin:export:web && npm run admin:serve:web",
     "admin:export:web": "npm --workspace appmayda-admin run export:web",
@@ -23,13 +24,22 @@
     "admin:typecheck": "npm --workspace appmayda-admin run typecheck",
     "release:env": "node scripts/check-release-env.js production",
     "release:migrations": "node scripts/check-migrations.js",
+    "staging:seed": "node scripts/seed-staging-supabase.js",
     "staging:supabase": "node scripts/check-staging-supabase.js",
+    "staging:backup-drill": "node scripts/check-staging-backup-recovery.js",
+    "staging:full": "npm run staging:seed && npm run staging:supabase && npm run staging:backup-drill",
     "health:cron": "node scripts/run-operational-health-check.js",
+    "mobile:checklist": "node scripts/mobile-release-checklist.js",
+    "mobile:evidence": "node scripts/check-mobile-evidence.js",
+    "mobile:e2e:check": "node scripts/check-mobile-e2e.js",
+    "mobile:e2e:client": "maestro test .maestro/client-checkout.yaml .maestro/client-offline-online.yaml",
+    "mobile:e2e:admin": "maestro test .maestro/admin-login.yaml",
     "e2e:build": "node scripts/build-e2e-web.js",
     "e2e:web": "npm run e2e:build && playwright test",
     "e2e:visual": "npm run e2e:build && playwright test --project=visual-smoke",
     "smoke": "node scripts/smoke-test.js",
-    "release:preflight": "npm run validate && npm run release:env && npm run release:migrations && npm run smoke && npm run e2e:web"
+    "release:preflight": "npm run validate && npm run release:env && npm run release:migrations && npm run smoke && npm run mobile:checklist && npm run mobile:evidence && npm run mobile:e2e:check && npm run e2e:web",
+    "release:gates": "npm run release:preflight && npm run staging:full && npm run health:cron"
   },
   "dependencies": {
     "@appmayda/shared": "*",
@@ -49,9 +59,14 @@
     "react-native-web": "^0.21.2"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.60.0",
     "@types/react": "~19.1.0",
-    "typescript": "~5.9.2"
+    "eslint": "^10.4.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.6.0",
+    "typescript": "~5.9.2",
+    "typescript-eslint": "^8.60.0"
   },
   "engines": {
     "node": "20.19.4"

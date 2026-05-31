@@ -5,13 +5,21 @@ import {
   calculateOutboxBackoffMs,
   applyOutboxConflictResolution,
   createOutboxEntry,
+  getOutboxActionLabel,
+  getOutboxActionOfflineExplanation,
+  getOutboxEntryRetryLabel,
+  getOutboxPriorityLabel,
+  getOutboxStatusLabel,
+  getOutboxStatusTone,
   isOutboxConflictError,
+  isOutboxEntryPending,
   markOutboxAttemptFailed,
   markOutboxAttemptStarted,
   markOutboxAttemptSynced,
   recoverStaleSyncingEntries,
   shouldAttemptOutboxEntry,
   sortOutboxEntriesForAttempt,
+  sortOutboxEntriesForDisplay,
   summarizeOutboxEntries,
 } from '../packages/shared/src/utils/outbox';
 
@@ -196,5 +204,50 @@ test('outbox summary and sorting prioritize urgent ready work', () => {
     'customer_order_create-2',
     'admin_stock_adjustment-3-stock-op',
     'admin_customer_note-1',
+  ]);
+});
+
+test('outbox queue presentation labels and prioritizes visible entries', () => {
+  const now = new Date('2026-05-21T15:00:00.000Z');
+  const queued = createOutboxEntry({
+    actionType: 'customer_order_create',
+    entityId: 'MYD-1',
+    now,
+    payload: {},
+    priority: 'high',
+  });
+  const failed = markOutboxAttemptFailed(
+    createOutboxEntry({
+      actionType: 'admin_product_patch',
+      entityId: 'p-001',
+      now,
+      payload: {},
+    }),
+    'Network request failed',
+    new Date('2026-05-21T15:01:00.000Z'),
+  );
+  const conflict = {
+    ...createOutboxEntry({
+      actionType: 'admin_order_status_change',
+      entityId: 'MYD-2',
+      now,
+      payload: {},
+    }),
+    conflictReason: 'invalid_order_status_transition',
+    status: 'conflict' as const,
+  };
+  const synced = markOutboxAttemptSynced(queued, now);
+
+  assert.equal(getOutboxActionLabel('admin_product_patch'), 'Edicion de producto');
+  assert.equal(getOutboxStatusLabel('failed'), 'Fallido');
+  assert.equal(getOutboxPriorityLabel('high'), 'Alta');
+  assert.equal(getOutboxStatusTone('conflict'), 'red');
+  assert.equal(getOutboxEntryRetryLabel(conflict), 'Sincronizar este pedido');
+  assert.match(getOutboxActionOfflineExplanation('admin_payment_status_change'), /conciliacion/);
+  assert.equal(isOutboxEntryPending(synced), false);
+  assert.deepEqual(sortOutboxEntriesForDisplay([queued, failed, conflict, synced], now).map((entry) => entry.id), [
+    conflict.id,
+    failed.id,
+    queued.id,
   ]);
 });

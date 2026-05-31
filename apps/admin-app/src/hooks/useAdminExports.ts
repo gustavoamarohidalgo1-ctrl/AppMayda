@@ -2,11 +2,12 @@ import { Alert } from 'react-native';
 
 import type { AuditEntityType, AuditEvent } from '@appmayda/shared/admin';
 import type { CashClosure } from '@appmayda/shared/admin';
-import type { AccountingMonthlyReport, OperatingExpense } from '@appmayda/shared/admin';
+import type { AccountingMonthlyReport, DigitalPaymentLedgerReport, ExecutiveBiReport, OperatingExpense, SunatComplianceReport } from '@appmayda/shared/admin';
 import { exportTextFile } from '@appmayda/shared/admin';
 import type { PaymentMethod } from '@appmayda/shared/admin';
 import { formatCurrency } from '@appmayda/shared/admin';
 import type { AdminReportSnapshot } from '@appmayda/shared/admin';
+import { createExecutiveBiCsv, createSunatAccountingExportCsv, createSunatComplianceCsv } from '@appmayda/shared/admin';
 import {
   createSyncDiagnosticsCsv,
   type SyncDiagnostics,
@@ -24,6 +25,8 @@ type AuditRecorder = (
 type UseAdminExportsParams = {
   accountingMonthlyReport: AccountingMonthlyReport;
   cashClosures: CashClosure[];
+  digitalPaymentLedgerReport: DigitalPaymentLedgerReport;
+  executiveBiReport: ExecutiveBiReport;
   generateReportSnapshot: () => AdminReportSnapshot;
   onRecordAudit: AuditRecorder;
   operatingExpenses: OperatingExpense[];
@@ -31,6 +34,8 @@ type UseAdminExportsParams = {
   reportMarginValue: number;
   reportSnapshot: AdminReportSnapshot | null;
   reportStartDate: string;
+  selectedStoreLabel: string;
+  sunatComplianceReport: SunatComplianceReport;
   syncDiagnostics: SyncDiagnostics;
 };
 
@@ -40,6 +45,8 @@ const createExportTimestamp = () => new Date().toISOString().replace(/[:.]/g, '-
 export function useAdminExports({
   accountingMonthlyReport,
   cashClosures,
+  digitalPaymentLedgerReport,
+  executiveBiReport,
   generateReportSnapshot,
   onRecordAudit,
   operatingExpenses,
@@ -47,6 +54,8 @@ export function useAdminExports({
   reportMarginValue,
   reportSnapshot,
   reportStartDate,
+  selectedStoreLabel,
+  sunatComplianceReport,
   syncDiagnostics,
 }: UseAdminExportsParams) {
   const exportReport = async () => {
@@ -238,10 +247,142 @@ export function useAdminExports({
     }
   };
 
+  const exportDigitalPaymentLedgerCsv = async () => {
+    const csvRows = [
+      ['Alcance', selectedStoreLabel],
+      ['Esperado', digitalPaymentLedgerReport.summary.expectedAmount.toFixed(2)],
+      ['Recibido', digitalPaymentLedgerReport.summary.receivedAmount.toFixed(2)],
+      ['Diferencia', digitalPaymentLedgerReport.summary.variance.toFixed(2)],
+      ['Alertas', String(digitalPaymentLedgerReport.summary.issueCount)],
+      [],
+      [
+        'storeId',
+        'day',
+        'orderId',
+        'method',
+        'status',
+        'expectedAmount',
+        'receivedAmount',
+        'refundAmount',
+        'variance',
+        'operationNumber',
+        'proofPath',
+        'reviewedBy',
+        'reviewedAt',
+        'issues',
+      ],
+      ...digitalPaymentLedgerReport.entries.map((entry) => [
+        entry.storeId,
+        entry.reconciliationDay,
+        entry.orderId,
+        entry.method,
+        entry.status,
+        entry.expectedAmount.toFixed(2),
+        entry.receivedAmount.toFixed(2),
+        entry.refundAmount.toFixed(2),
+        (entry.expectedAmount - entry.receivedAmount).toFixed(2),
+        entry.operationNumber ?? '',
+        entry.proofPath ?? '',
+        entry.reviewedBy ?? '',
+        entry.reviewedAt ?? '',
+        entry.issues.map((issue) => issue.detail).join(' | '),
+      ]),
+    ];
+    const csv = csvRows.map((row) => row.map(escapeCsvValue).join(',')).join('\n');
+
+    try {
+      await exportTextFile({
+        content: csv,
+        dialogTitle: 'Compartir conciliacion financiera',
+        fileName: `appmayda-conciliacion-digital-${createExportTimestamp()}.csv`,
+        mimeType: 'text/csv',
+        uti: 'public.comma-separated-values-text',
+      });
+      await onRecordAudit(
+        'digital_payment_ledger_exported',
+        'report',
+        'digital-payments',
+        `${digitalPaymentLedgerReport.entries.length} pagos digitales`,
+      );
+    } catch {
+      await onRecordAudit(
+        'digital_payment_ledger_exported',
+        'report',
+        'digital-payments',
+        `${digitalPaymentLedgerReport.entries.length} pagos digitales`,
+      );
+      Alert.alert('Conciliacion lista', `${digitalPaymentLedgerReport.entries.length} pagos digitales preparados.`);
+    }
+  };
+
+  const exportExecutiveBiCsv = async () => {
+    const csv = createExecutiveBiCsv(executiveBiReport);
+
+    try {
+      await exportTextFile({
+        content: csv,
+        dialogTitle: 'Compartir BI ejecutivo',
+        fileName: `appmayda-bi-ejecutivo-${createExportTimestamp()}.csv`,
+        mimeType: 'text/csv',
+        uti: 'public.comma-separated-values-text',
+      });
+      await onRecordAudit(
+        'executive_bi_exported',
+        'report',
+        'executive-bi',
+        `${executiveBiReport.summary.orderCount} pedidos · ${executiveBiReport.productCashGenerators.length} productos`,
+      );
+    } catch {
+      await onRecordAudit(
+        'executive_bi_exported',
+        'report',
+        'executive-bi',
+        `${executiveBiReport.summary.orderCount} pedidos · ${executiveBiReport.productCashGenerators.length} productos`,
+      );
+      Alert.alert('BI ejecutivo listo', `Ventas: ${formatCurrency(executiveBiReport.summary.sales)}`);
+    }
+  };
+
+  const exportSunatComplianceCsv = async () => {
+    const csv = [
+      createSunatComplianceCsv(sunatComplianceReport),
+      '',
+      '"exportacion_contable"',
+      createSunatAccountingExportCsv(sunatComplianceReport),
+    ].join('\n');
+
+    try {
+      await exportTextFile({
+        content: csv,
+        dialogTitle: 'Compartir reporte SUNAT',
+        fileName: `appmayda-sunat-${sunatComplianceReport.monthKey}-${createExportTimestamp()}.csv`,
+        mimeType: 'text/csv',
+        uti: 'public.comma-separated-values-text',
+      });
+      await onRecordAudit(
+        'sunat_compliance_exported',
+        'report',
+        sunatComplianceReport.monthKey,
+        `${sunatComplianceReport.lines.length} comprobantes preparados`,
+      );
+    } catch {
+      await onRecordAudit(
+        'sunat_compliance_exported',
+        'report',
+        sunatComplianceReport.monthKey,
+        `${sunatComplianceReport.lines.length} comprobantes preparados`,
+      );
+      Alert.alert('Reporte SUNAT listo', `${sunatComplianceReport.providerReadiness.readyToSendCount} comprobantes listos para proveedor.`);
+    }
+  };
+
   return {
     exportAccountingCsv,
     exportCashClosuresCsv,
+    exportDigitalPaymentLedgerCsv,
+    exportExecutiveBiCsv,
     exportReport,
+    exportSunatComplianceCsv,
     exportSyncDiagnostics,
   };
 }

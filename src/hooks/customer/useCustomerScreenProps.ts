@@ -54,7 +54,6 @@ type CheckoutScreenInjectedByHook =
   | 'PhoneValidationHint'
   | 'StoreTimingNotice'
   | 'deliveryWindows'
-  | 'formatCurrency'
   | 'paymentMethods'
   | 'paymentTimingOptions'
   | 'styles';
@@ -183,7 +182,6 @@ export function useCustomerScreenProps(input: UseCustomerScreenPropsInput) {
     deliveryFee: input.deliveryFee,
     deliveryMethod: input.deliveryMethod,
     deliveryWindows,
-    formatCurrency,
     FormField,
     handleConfirmOrder: input.handleConfirmOrder,
     OrderSummary,

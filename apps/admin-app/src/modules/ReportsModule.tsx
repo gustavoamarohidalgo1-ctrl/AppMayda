@@ -15,7 +15,7 @@ import { SectionHeader } from '@appmayda/shared/components/ui';
 import type { AdminStyles, PaymentSummary } from '../types/admin';
 import type { AuditEvent } from '@appmayda/shared/admin';
 import type { AppErrorEvent } from '@appmayda/shared/admin';
-import type { AdminReportDay, AdminReportProduct, AdminReportSnapshot } from '@appmayda/shared/admin';
+import type { AdminReportDay, AdminReportProduct, AdminReportSnapshot, ChannelCostCenterReport, CustomerProfitabilityReport, ExecutiveBiReport, SunatComplianceReport } from '@appmayda/shared/admin';
 
 export type ReportsModuleProps = {
   AdminField: ComponentType<ComponentProps<typeof TextInput> & {
@@ -29,13 +29,19 @@ export type ReportsModuleProps = {
   canViewReports: boolean;
   Clock3: typeof Clock3;
   CreditCard: typeof CreditCard;
+  channelCostCenterReport: ChannelCostCenterReport;
+  customerProfitabilityReport: CustomerProfitabilityReport;
   DollarSign: typeof DollarSign;
   Download: typeof Download;
   EmptyAdminState: ComponentType<{ text: string; title: string }>;
+  executiveBiReport: ExecutiveBiReport;
+  exportExecutiveBiCsv: () => void;
   exportReport: () => void;
+  exportSunatComplianceCsv: () => void;
   formatCurrency: (value: number) => string;
   formatOrderDate: (value: string) => string;
-  generateReportSnapshot: () => void;
+  generateReportSnapshot: () => unknown | Promise<unknown>;
+  isGeneratingReport: boolean;
   OrderCalendarPanel: ComponentType<{ days: AdminReportDay[] }>;
   paymentSummary: PaymentSummary[];
   PaymentSummaryPanel: ComponentType<{ payments: PaymentSummary[] }>;
@@ -45,17 +51,278 @@ export type ReportsModuleProps = {
   reportGeneratedAt: string | null;
   ReportProductsPanel: ComponentType<{ products: AdminReportProduct[] }>;
   reportSnapshot: AdminReportSnapshot | null;
+  reportSnapshotSource: 'cache' | 'generated' | null;
   reportStartDate: string;
   ScrollView: typeof ScrollView;
   setReportEndDate: Dispatch<SetStateAction<string>>;
   setReportStartDate: Dispatch<SetStateAction<string>>;
   ShoppingBag: typeof ShoppingBag;
   styles: AdminStyles;
+  sunatComplianceReport: SunatComplianceReport;
   Text: typeof Text;
   TrendingUp: typeof TrendingUp;
   updateProfitMargin: (value: string) => void;
   View: typeof View;
 };
+
+function SunatCompliancePanel({
+  BarChartIcon,
+  CreditCardIcon,
+  DollarIcon,
+  DownloadIcon,
+  formatCurrency,
+  onExport,
+  PressableComponent,
+  report,
+  styles,
+  TextComponent,
+  ViewComponent,
+}: {
+  BarChartIcon: ReportsModuleProps['BarChart3'];
+  CreditCardIcon: ReportsModuleProps['CreditCard'];
+  DollarIcon: ReportsModuleProps['DollarSign'];
+  DownloadIcon: ReportsModuleProps['Download'];
+  formatCurrency: (value: number) => string;
+  onExport: () => void;
+  PressableComponent: ReportsModuleProps['Pressable'];
+  report: SunatComplianceReport;
+  styles: AdminStyles;
+  TextComponent: ReportsModuleProps['Text'];
+  ViewComponent: ReportsModuleProps['View'];
+}) {
+  return (
+    <ViewComponent style={styles.analyticsPanel}>
+      <ViewComponent style={styles.analyticsHeader}>
+        <ViewComponent>
+          <TextComponent style={styles.controlKicker}>Facturacion electronica</TextComponent>
+          <TextComponent style={styles.controlTitle}>SUNAT {report.monthKey}</TextComponent>
+        </ViewComponent>
+        <PressableComponent style={styles.backupRecordButton} onPress={onExport}>
+          <DownloadIcon color="#0f766e" size={15} strokeWidth={2.5} />
+          <TextComponent style={styles.backupRecordButtonText}>CSV</TextComponent>
+        </PressableComponent>
+      </ViewComponent>
+      <AdminMetricGrid
+        items={[
+          { icon: <DollarIcon color="#0f766e" size={20} />, label: 'Base', value: formatCurrency(report.summary.taxableAmount) },
+          { icon: <DollarIcon color="#2563eb" size={20} />, label: 'IGV', value: formatCurrency(report.summary.igvAmount) },
+          { icon: <CreditCardIcon color="#0f172a" size={20} />, label: 'Boletas', value: String(report.summary.boletaCount) },
+          { icon: <CreditCardIcon color="#7c3aed" size={20} />, label: 'Facturas', value: String(report.summary.facturaCount) },
+          { icon: <BarChartIcon color="#0f766e" size={20} />, label: 'Listos', value: String(report.providerReadiness.readyToSendCount) },
+          { icon: <BarChartIcon color="#b42318" size={20} />, label: 'Bloqueos', value: String(report.providerReadiness.blockedCount) },
+          { icon: <DownloadIcon color="#0f766e" size={20} />, label: 'Export', value: String(report.summary.exportReadyCount) },
+          { icon: <CreditCardIcon color="#b42318" size={20} />, label: 'Rechazos', value: String(report.summary.rejectedCount) },
+        ]}
+      />
+
+      <ViewComponent style={styles.diagnosticsList}>
+        {report.lines.slice(0, 6).map((line) => (
+          <ViewComponent key={`sunat-${line.orderId}`} style={styles.reportLine}>
+            <ViewComponent style={styles.reportCopy}>
+              <TextComponent numberOfLines={1} style={styles.reportName}>
+                {line.documentType.toUpperCase()} {line.documentNumber}
+              </TextComponent>
+              <TextComponent style={styles.reportMeta}>
+                pedido {line.orderId} · {line.customerDocumentType.toUpperCase()} {line.customerDocumentNumber ?? 'pendiente'} · {line.storeId}
+              </TextComponent>
+              <TextComponent style={styles.reportMeta}>
+                base {formatCurrency(line.taxableAmount)} · IGV {formatCurrency(line.igvAmount)} · {line.exportReady ? 'exportable' : 'no exportable'}
+              </TextComponent>
+              {line.blockedReasons.length > 0 ? (
+                <TextComponent style={styles.reportMeta}>{line.blockedReasons[0]}</TextComponent>
+              ) : null}
+            </ViewComponent>
+            <ViewComponent style={styles.reportAmounts}>
+              <TextComponent style={line.status === 'draft' || line.status === 'rejected' ? styles.reportWarning : styles.reportProfit}>
+                {line.status}
+              </TextComponent>
+              <TextComponent style={styles.reportRevenue}>{formatCurrency(line.grossAmount)}</TextComponent>
+            </ViewComponent>
+          </ViewComponent>
+        ))}
+      </ViewComponent>
+
+      {report.creditNoteCandidates.length > 0 ? (
+        <ViewComponent style={styles.alertRunbook}>
+          {report.creditNoteCandidates.slice(0, 4).map((line) => (
+            <TextComponent key={`credit-note-${line.orderId}`} style={styles.alertRunbookStep}>
+              {line.orderId}: revisar nota de credito o anulacion.
+            </TextComponent>
+          ))}
+        </ViewComponent>
+      ) : (
+        <TextComponent style={styles.emptyInlineText}>Sin notas de credito pendientes para el mes.</TextComponent>
+      )}
+    </ViewComponent>
+  );
+}
+
+function ChannelCostCenterPanel({
+  BarChartIcon,
+  CreditCardIcon,
+  DollarIcon,
+  formatCurrency,
+  report,
+  styles,
+  TextComponent,
+  TrendingIcon,
+  ViewComponent,
+}: {
+  BarChartIcon: ReportsModuleProps['BarChart3'];
+  CreditCardIcon: ReportsModuleProps['CreditCard'];
+  DollarIcon: ReportsModuleProps['DollarSign'];
+  formatCurrency: (value: number) => string;
+  report: ChannelCostCenterReport;
+  styles: AdminStyles;
+  TextComponent: ReportsModuleProps['Text'];
+  TrendingIcon: ReportsModuleProps['TrendingUp'];
+  ViewComponent: ReportsModuleProps['View'];
+}) {
+  const formatPercent = (value: number) => `${Math.round(value * 100)}%`;
+
+  return (
+    <ViewComponent style={styles.analyticsPanel} testID="admin-channel-cost-center">
+      <ViewComponent style={styles.analyticsHeader}>
+        <ViewComponent>
+          <TextComponent style={styles.controlKicker}>Costos por canal</TextComponent>
+          <TextComponent style={styles.controlTitle}>WhatsApp, delivery y recompra</TextComponent>
+        </ViewComponent>
+        <BarChartIcon color={report.summary.negativeChannelCount > 0 ? '#b42318' : '#0f766e'} size={22} strokeWidth={2.5} />
+      </ViewComponent>
+
+      <AdminMetricGrid
+        items={[
+          { icon: <DollarIcon color="#0f766e" size={20} />, label: 'Ventas', value: formatCurrency(report.summary.revenue) },
+          { icon: <TrendingIcon color="#2563eb" size={20} />, label: 'Neto', value: formatCurrency(report.summary.netProfit) },
+          { icon: <BarChartIcon color="#0f172a" size={20} />, label: 'Margen', value: formatPercent(report.summary.averageMarginRate) },
+          { icon: <CreditCardIcon color="#7c3aed" size={20} />, label: 'Canales', value: String(report.summary.channelCount) },
+          { icon: <BarChartIcon color="#b45309" size={20} />, label: 'WA', value: String(report.summary.whatsappMessageCount) },
+          { icon: <DollarIcon color="#b42318" size={20} />, label: 'Campana', value: formatCurrency(report.summary.campaignRevenue) },
+        ]}
+      />
+
+      <ViewComponent style={styles.diagnosticsList}>
+        {report.lines.slice(0, 7).map((line) => (
+          <ViewComponent key={`channel-cost-${line.channel}`} style={styles.reportLine}>
+            <ViewComponent style={styles.reportCopy}>
+              <TextComponent numberOfLines={1} style={styles.reportName}>{line.label}</TextComponent>
+              <TextComponent style={styles.reportMeta}>
+                {line.orderCount} pedidos · recompra {line.repurchaseCount} · margen {formatPercent(line.marginRate)}
+              </TextComponent>
+              <TextComponent style={styles.reportMeta}>
+                producto {formatCurrency(line.productCost)} · delivery {formatCurrency(line.deliveryCost)} · reclamos {formatCurrency(line.claimCost)}
+              </TextComponent>
+              <TextComponent style={styles.reportMeta}>{line.recommendation}</TextComponent>
+            </ViewComponent>
+            <ViewComponent style={styles.reportAmounts}>
+              <TextComponent style={line.risk === 'red' ? styles.reportWarning : styles.reportRevenue}>{line.risk}</TextComponent>
+              <TextComponent style={line.netProfit < 0 ? styles.reportWarning : styles.reportProfit}>
+                {formatCurrency(line.netProfit)}
+              </TextComponent>
+            </ViewComponent>
+          </ViewComponent>
+        ))}
+      </ViewComponent>
+    </ViewComponent>
+  );
+}
+
+function CustomerProfitabilityExecutivePanel({
+  BarChartIcon,
+  CreditCardIcon,
+  DollarIcon,
+  formatCurrency,
+  report,
+  ShoppingIcon,
+  styles,
+  TextComponent,
+  TrendingIcon,
+  ViewComponent,
+}: {
+  BarChartIcon: ReportsModuleProps['BarChart3'];
+  CreditCardIcon: ReportsModuleProps['CreditCard'];
+  DollarIcon: ReportsModuleProps['DollarSign'];
+  formatCurrency: (value: number) => string;
+  report: CustomerProfitabilityReport;
+  ShoppingIcon: ReportsModuleProps['ShoppingBag'];
+  styles: AdminStyles;
+  TextComponent: ReportsModuleProps['Text'];
+  TrendingIcon: ReportsModuleProps['TrendingUp'];
+  ViewComponent: ReportsModuleProps['View'];
+}) {
+  const formatPercent = (value: number) => `${Math.round(value * 100)}%`;
+  const prioritizedCustomers = [...report.customers]
+    .sort((first, second) => {
+      const riskRank = { green: 1, red: 3, yellow: 2 };
+
+      if (riskRank[first.risk] !== riskRank[second.risk]) {
+        return riskRank[second.risk] - riskRank[first.risk];
+      }
+
+      return second.futureValueEstimate - first.futureValueEstimate || first.name.localeCompare(second.name);
+    })
+    .slice(0, 7);
+
+  return (
+    <ViewComponent style={styles.analyticsPanel} testID="admin-customer-profitability-report">
+      <ViewComponent style={styles.analyticsHeader}>
+        <ViewComponent>
+          <TextComponent style={styles.controlKicker}>Rentabilidad por cliente</TextComponent>
+          <TextComponent style={styles.controlTitle}>Margen real, reclamos y descuentos</TextComponent>
+        </ViewComponent>
+        <TrendingIcon color={report.summary.atRiskCustomerCount > 0 ? '#b42318' : '#0f766e'} size={22} strokeWidth={2.5} />
+      </ViewComponent>
+
+      <AdminMetricGrid
+        items={[
+          { icon: <DollarIcon color="#0f766e" size={20} />, label: 'Ventas', value: formatCurrency(report.summary.totalRevenue) },
+          { icon: <TrendingIcon color="#2563eb" size={20} />, label: 'Margen real', value: formatCurrency(report.summary.totalRealMargin) },
+          { icon: <BarChartIcon color="#0f172a" size={20} />, label: 'Margen', value: formatPercent(report.summary.averageMarginRate) },
+          { icon: <ShoppingIcon color="#7c3aed" size={20} />, label: 'Clientes', value: String(report.summary.customerCount) },
+          { icon: <CreditCardIcon color="#b45309" size={20} />, label: 'Descuentos', value: formatCurrency(report.summary.discountAmount) },
+          { icon: <BarChartIcon color="#b42318" size={20} />, label: 'Riesgo', value: String(report.summary.atRiskCustomerCount) },
+        ]}
+      />
+
+      {prioritizedCustomers.length > 0 ? (
+        <ViewComponent style={styles.diagnosticsList}>
+          {prioritizedCustomers.map((customer) => (
+            <ViewComponent key={`customer-profitability-${customer.phone}`} style={styles.reportLine}>
+              <ViewComponent style={styles.reportCopy}>
+                <TextComponent numberOfLines={1} style={styles.reportName}>{customer.name}</TextComponent>
+                <TextComponent style={styles.reportMeta}>
+                  {customer.orderCount} pedidos · ingreso {formatCurrency(customer.revenue)} · margen {formatPercent(customer.realMarginRate)}
+                </TextComponent>
+                <TextComponent style={styles.reportMeta}>
+                  reclamos {customer.claimCount} ({formatCurrency(customer.claimCost)}) · descuentos {formatCurrency(customer.discountAmount)} · futuro {formatCurrency(customer.futureValueEstimate)}
+                </TextComponent>
+                <TextComponent style={styles.reportMeta}>{customer.recommendation}</TextComponent>
+              </ViewComponent>
+              <ViewComponent style={styles.reportAmounts}>
+                <TextComponent style={customer.risk === 'red' ? styles.reportWarning : styles.reportRevenue}>{customer.risk}</TextComponent>
+                <TextComponent style={customer.realMargin < 0 ? styles.reportWarning : styles.reportProfit}>
+                  {formatCurrency(customer.realMargin)}
+                </TextComponent>
+              </ViewComponent>
+            </ViewComponent>
+          ))}
+        </ViewComponent>
+      ) : (
+        <TextComponent style={styles.emptyInlineText}>Aun no hay clientes para calcular margen real.</TextComponent>
+      )}
+
+      {report.segments.length > 0 ? (
+        <ViewComponent style={styles.alertRunbook}>
+          {report.segments.slice(0, 4).map((segment) => (
+            <TextComponent key={`customer-profitability-segment-${segment.segment}`} style={styles.alertRunbookStep}>
+              {segment.segmentLabel}: {segment.customerCount} clientes · margen {formatPercent(segment.marginRate)} · utilidad {formatCurrency(segment.realMargin)}
+            </TextComponent>
+          ))}
+        </ViewComponent>
+      ) : null}
+    </ViewComponent>
+  );
+}
 
 export function ReportsModule(props: ReportsModuleProps) {
   const {
@@ -65,15 +332,21 @@ export function ReportsModule(props: ReportsModuleProps) {
     AuditTrailPanel,
     BarChart3,
     canViewReports,
+    channelCostCenterReport,
     Clock3,
     CreditCard,
+    customerProfitabilityReport,
     DollarSign,
     Download,
     EmptyAdminState,
+    executiveBiReport,
+    exportExecutiveBiCsv,
     exportReport,
+    exportSunatComplianceCsv,
     formatCurrency,
     formatOrderDate,
     generateReportSnapshot,
+    isGeneratingReport,
     OrderCalendarPanel,
     paymentSummary,
     PaymentSummaryPanel,
@@ -83,12 +356,14 @@ export function ReportsModule(props: ReportsModuleProps) {
     reportGeneratedAt,
     ReportProductsPanel,
     reportSnapshot,
+    reportSnapshotSource,
     reportStartDate,
     ScrollView,
     setReportEndDate,
     setReportStartDate,
     ShoppingBag,
     styles,
+    sunatComplianceReport,
     Text,
     TrendingUp,
     updateProfitMargin,
@@ -131,13 +406,212 @@ export function ReportsModule(props: ReportsModuleProps) {
           value={profitMargin}
           onChangeText={updateProfitMargin}
         />
-        <Pressable style={styles.primaryButton} onPress={generateReportSnapshot}>
+        <Pressable
+          disabled={isGeneratingReport}
+          style={[styles.primaryButton, isGeneratingReport && styles.primaryButtonDisabled]}
+          onPress={generateReportSnapshot}
+        >
           <BarChart3 color="#ffffff" size={17} strokeWidth={2.7} />
-          <Text style={styles.primaryButtonText}>Generar reporte</Text>
+          <Text style={styles.primaryButtonText}>{isGeneratingReport ? 'Generando...' : 'Generar reporte'}</Text>
         </Pressable>
+        {reportSnapshotSource ? (
+          <Text style={styles.reportMeta}>
+            {reportSnapshotSource === 'cache' ? 'Reporte cargado desde snapshot cacheado.' : 'Reporte generado desde datos actuales.'}
+          </Text>
+        ) : null}
       </View>
 
       <AuditTrailPanel events={auditEvents} title="Auditoria filtrable" />
+
+      <SunatCompliancePanel
+        BarChartIcon={BarChart3}
+        CreditCardIcon={CreditCard}
+        DollarIcon={DollarSign}
+        DownloadIcon={Download}
+        formatCurrency={formatCurrency}
+        PressableComponent={Pressable}
+        report={sunatComplianceReport}
+        styles={styles}
+        TextComponent={Text}
+        ViewComponent={View}
+        onExport={exportSunatComplianceCsv}
+      />
+
+      <ChannelCostCenterPanel
+        BarChartIcon={BarChart3}
+        CreditCardIcon={CreditCard}
+        DollarIcon={DollarSign}
+        formatCurrency={formatCurrency}
+        report={channelCostCenterReport}
+        styles={styles}
+        TextComponent={Text}
+        TrendingIcon={TrendingUp}
+        ViewComponent={View}
+      />
+
+      <CustomerProfitabilityExecutivePanel
+        BarChartIcon={BarChart3}
+        CreditCardIcon={CreditCard}
+        DollarIcon={DollarSign}
+        formatCurrency={formatCurrency}
+        report={customerProfitabilityReport}
+        ShoppingIcon={ShoppingBag}
+        styles={styles}
+        TextComponent={Text}
+        TrendingIcon={TrendingUp}
+        ViewComponent={View}
+      />
+
+      <View style={styles.analyticsPanel}>
+        <View style={styles.analyticsHeader}>
+          <View>
+            <Text style={styles.controlKicker}>BI ejecutivo</Text>
+            <Text style={styles.controlTitle}>Warehouse interno</Text>
+          </View>
+          <Pressable style={styles.backupRecordButton} onPress={exportExecutiveBiCsv}>
+            <Download color="#0f766e" size={15} strokeWidth={2.5} />
+            <Text style={styles.backupRecordButtonText}>CSV</Text>
+          </Pressable>
+        </View>
+        <AdminMetricGrid
+          items={[
+            {
+              icon: <DollarSign color="#0f766e" size={20} />,
+              label: 'Ventas',
+              value: formatCurrency(executiveBiReport.summary.sales),
+            },
+            {
+              icon: <TrendingUp color="#2563eb" size={20} />,
+              label: 'Margen real',
+              value: formatPercent(executiveBiReport.summary.marginRate),
+            },
+            {
+              icon: <ShoppingBag color="#b45309" size={20} />,
+              label: 'Clientes',
+              value: String(executiveBiReport.summary.customerCount),
+            },
+            {
+              icon: <CreditCard color="#0f172a" size={20} />,
+              label: 'Ticket prom.',
+              value: formatCurrency(executiveBiReport.summary.averageTicket),
+            },
+            {
+              icon: <BarChart3 color="#0f766e" size={20} />,
+              label: 'Creciendo',
+              value: String(executiveBiReport.summary.risingSignalCount),
+            },
+            {
+              icon: <BarChart3 color="#b42318" size={20} />,
+              label: 'Cayendo',
+              value: String(executiveBiReport.summary.fallingSignalCount),
+            },
+          ]}
+        />
+
+        <View style={styles.diagnosticsList}>
+          {executiveBiReport.trendSignals.map((signal) => (
+            <View key={signal.id} style={styles.reportLine}>
+              <View style={styles.reportCopy}>
+                <Text style={styles.reportName}>{signal.label}</Text>
+                <Text style={styles.reportMeta}>{signal.detail}</Text>
+              </View>
+              <Text style={signal.tone === 'red' ? styles.reportWarning : styles.reportProfit}>
+                {formatPercent(signal.deltaRate)}
+              </Text>
+            </View>
+          ))}
+        </View>
+      </View>
+
+      <View style={styles.analyticsPanel}>
+        <View style={styles.analyticsHeader}>
+          <View>
+            <Text style={styles.controlKicker}>Rentabilidad</Text>
+            <Text style={styles.controlTitle}>Productos que mas caja generan</Text>
+          </View>
+        </View>
+        {executiveBiReport.productCashGenerators.length === 0 ? (
+          <Text style={styles.emptyInlineText}>Aun no hay ventas para calcular productos rentables.</Text>
+        ) : (
+          executiveBiReport.productCashGenerators.slice(0, 6).map((product) => (
+            <View key={`bi-product-${product.productId}`} style={styles.reportLine}>
+              <View style={styles.reportCopy}>
+                <Text numberOfLines={1} style={styles.reportName}>{product.productName}</Text>
+                <Text style={styles.reportMeta}>
+                  {product.quantity} unidades · {formatPercent(product.revenueShare)} de ventas · margen {formatPercent(product.marginRate)}
+                </Text>
+              </View>
+              <View style={styles.reportAmounts}>
+                <Text style={styles.reportRevenue}>{formatCurrency(product.sales)}</Text>
+                <Text style={styles.reportProfit}>{formatCurrency(product.grossProfit)}</Text>
+              </View>
+            </View>
+          ))
+        )}
+      </View>
+
+      <View style={styles.analyticsPanel}>
+        <View style={styles.analyticsHeader}>
+          <View>
+            <Text style={styles.controlKicker}>Clientes</Text>
+            <Text style={styles.controlTitle}>Rentabilidad por cliente</Text>
+          </View>
+        </View>
+        {executiveBiReport.customerProfitability.length === 0 ? (
+          <Text style={styles.emptyInlineText}>Aun no hay clientes para calcular rentabilidad.</Text>
+        ) : (
+          executiveBiReport.customerProfitability.slice(0, 6).map((customer) => (
+            <View key={`bi-customer-${customer.customerPhone || customer.customerName}`} style={styles.reportLine}>
+              <View style={styles.reportCopy}>
+                <Text numberOfLines={1} style={styles.reportName}>{customer.customerName}</Text>
+                <Text style={styles.reportMeta}>
+                  {customer.orderCount} pedidos · ticket {formatCurrency(customer.averageTicket)} · margen {formatPercent(customer.marginRate)}
+                </Text>
+              </View>
+              <View style={styles.reportAmounts}>
+                <Text style={styles.reportRevenue}>{formatCurrency(customer.sales)}</Text>
+                <Text style={styles.reportProfit}>{formatCurrency(customer.grossProfit)}</Text>
+              </View>
+            </View>
+          ))
+        )}
+      </View>
+
+      <View style={styles.analyticsPanel}>
+        <View style={styles.analyticsHeader}>
+          <View>
+            <Text style={styles.controlKicker}>Cortes ejecutivos</Text>
+            <Text style={styles.controlTitle}>Hora, tienda y categoria</Text>
+          </View>
+        </View>
+        {executiveBiReport.salesByHour.slice(0, 6).map((hour) => (
+          <View key={`bi-hour-${hour.key}`} style={styles.reportLine}>
+            <View style={styles.reportCopy}>
+              <Text style={styles.reportName}>{hour.label}</Text>
+              <Text style={styles.reportMeta}>{hour.orderCount} pedidos · margen {formatPercent(hour.marginRate)}</Text>
+            </View>
+            <Text style={styles.reportRevenue}>{formatCurrency(hour.sales)}</Text>
+          </View>
+        ))}
+        {executiveBiReport.salesByStore.slice(0, 4).map((store) => (
+          <View key={`bi-store-${store.key}`} style={styles.reportLine}>
+            <View style={styles.reportCopy}>
+              <Text style={styles.reportName}>Sucursal {store.label}</Text>
+              <Text style={styles.reportMeta}>{store.orderCount} pedidos · utilidad {formatCurrency(store.grossProfit)}</Text>
+            </View>
+            <Text style={styles.reportRevenue}>{formatCurrency(store.sales)}</Text>
+          </View>
+        ))}
+        {executiveBiReport.salesByCategory.slice(0, 4).map((category) => (
+          <View key={`bi-category-${category.key}`} style={styles.reportLine}>
+            <View style={styles.reportCopy}>
+              <Text style={styles.reportName}>Categoria {category.label}</Text>
+              <Text style={styles.reportMeta}>{category.orderCount} lineas · margen {formatPercent(category.marginRate)}</Text>
+            </View>
+            <Text style={styles.reportRevenue}>{formatCurrency(category.sales)}</Text>
+          </View>
+        ))}
+      </View>
 
       <View style={styles.analyticsPanel}>
         <View style={styles.analyticsHeader}>

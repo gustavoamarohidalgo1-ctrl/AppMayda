@@ -1,6 +1,7 @@
 import type { AdminOrder, AdminOrderPaymentHistoryEvent } from '../services/adminOrderService';
 import type { PaymentMethod, PaymentStatus } from '../types/shop';
 import { getAdminOrderDayKey, sortAdminOrdersByRecency } from './adminPerformance';
+import { normalizeStoreId } from './multiStore';
 
 export const PAYMENT_RECONCILIATION_DIGITAL_METHODS: PaymentMethod[] = ['Yape', 'Plin'];
 export const PAYMENT_RECONCILIATION_STALE_MINUTES = 60;
@@ -151,9 +152,15 @@ export const buildPaymentReconciliationReport = (
 
   digitalOrders.forEach((order) => {
     const operationReference = normalizePaymentReference(order.paymentOperationNumber);
+    const proofReference = normalizePaymentReference(order.paymentProofImageUrl);
+    const storeId = normalizeStoreId(order.storeId);
 
-    addGroupedOrders(operationGroups, operationReference ? `${order.paymentMethod}:${operationReference}` : '', order);
-    addGroupedOrders(proofGroups, normalizePaymentReference(order.paymentProofImageUrl), order);
+    addGroupedOrders(
+      operationGroups,
+      operationReference ? `${storeId}:${order.paymentMethod}:${operationReference}` : '',
+      order,
+    );
+    addGroupedOrders(proofGroups, proofReference ? `${storeId}:${proofReference}` : '', order);
   });
 
   operationGroups.forEach((group) => {

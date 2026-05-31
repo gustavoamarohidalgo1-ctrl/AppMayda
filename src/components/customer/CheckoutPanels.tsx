@@ -123,6 +123,36 @@ export function CheckoutAssurancePanel({
   );
 }
 
+export function CheckoutFocusPanel({
+  items,
+  styles,
+}: {
+  items: CheckoutReadinessItem[];
+  styles: CustomerStyles;
+}) {
+  const pendingItem = items.find((item) => !item.ready);
+
+  return (
+    <View style={styles.checkoutFocusPanel}>
+      <View style={[styles.checkoutFocusIcon, !pendingItem && styles.checkoutFocusIconReady]}>
+        {pendingItem ? (
+          <AlertCircle color="#b45309" size={18} strokeWidth={2.7} />
+        ) : (
+          <CheckCircle2 color="#ffffff" size={18} strokeWidth={2.7} />
+        )}
+      </View>
+      <View style={styles.checkoutFocusCopy}>
+        <Text style={styles.checkoutFocusTitle}>
+          {pendingItem ? `Siguiente: ${pendingItem.label}` : 'Todo listo para enviar'}
+        </Text>
+        <Text style={styles.checkoutFocusText}>
+          {pendingItem ? pendingItem.detail : 'Solo revisa el resumen final y envia el pedido por WhatsApp.'}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 function AssuranceItem({
   icon,
   label,

@@ -1,15 +1,18 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 
-type RuntimeEnv = {
-  EXPO_PUBLIC_SUPABASE_ANON_KEY?: string;
-  EXPO_PUBLIC_SUPABASE_URL?: string;
-};
+import { appConfig } from '../config/appConfig';
 
-type SupabaseRequestOptions = {
+export type SupabaseRequestOptions = {
   body?: unknown;
   headers?: Record<string, string>;
   method?: 'DELETE' | 'GET' | 'PATCH' | 'POST';
+};
+
+export type SupabaseFetchResponse<T> = {
+  data: T;
+  headers: Headers;
+  status: number;
 };
 
 type SupabaseAuthRefreshResponse = {
@@ -32,16 +35,9 @@ const SUPABASE_SESSION_KEY = '@appmayda/supabase-session';
 const SUPABASE_CLIENT_ID_KEY = '@appmayda/supabase-client-id';
 const SESSION_REFRESH_WINDOW_SECONDS = 60;
 
-declare const process: {
-  env?: RuntimeEnv;
-};
+export const supabaseConfig = appConfig.supabase;
 
-export const supabaseConfig = {
-  anonKey: process.env?.EXPO_PUBLIC_SUPABASE_ANON_KEY?.trim() ?? '',
-  url: process.env?.EXPO_PUBLIC_SUPABASE_URL?.trim().replace(/\/$/, '') ?? '',
-};
-
-export const isSupabaseConfigured = () => Boolean(supabaseConfig.url && supabaseConfig.anonKey);
+export const isSupabaseConfigured = () => supabaseConfig.isConfigured;
 
 const canUseSecureStore = async () => {
   try {
@@ -214,7 +210,10 @@ const executeSupabaseRequest = async (
   });
 };
 
-export const supabaseFetch = async <T>(path: string, options: SupabaseRequestOptions = {}) => {
+export const supabaseFetchWithResponse = async <T>(
+  path: string,
+  options: SupabaseRequestOptions = {},
+): Promise<SupabaseFetchResponse<T>> => {
   if (!isSupabaseConfigured()) {
     throw new Error('Supabase is not configured.');
   }
@@ -241,9 +240,15 @@ export const supabaseFetch = async <T>(path: string, options: SupabaseRequestOpt
 
   const text = await response.text();
 
-  if (!text) {
-    return undefined as T;
-  }
+  return {
+    data: text ? JSON.parse(text) as T : undefined as T,
+    headers: response.headers,
+    status: response.status,
+  };
+};
 
-  return JSON.parse(text) as T;
+export const supabaseFetch = async <T>(path: string, options: SupabaseRequestOptions = {}) => {
+  const response = await supabaseFetchWithResponse<T>(path, options);
+
+  return response.data;
 };

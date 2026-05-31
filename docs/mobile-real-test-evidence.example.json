@@ -1,0 +1,47 @@
+{
+  "testedAt": "2026-05-30T10:00:00-05:00",
+  "tester": {
+    "name": "Responsable QA",
+    "notes": "Prueba manual en Android fisico antes de publicar."
+  },
+  "build": {
+    "id": "eas-build-id-o-url",
+    "profile": "production",
+    "platform": "android",
+    "appSurface": "both"
+  },
+  "device": {
+    "model": "Pixel 7",
+    "androidVersion": "14",
+    "connectionNotes": "Wi-Fi estable y prueba con modo avion."
+  },
+  "maestro": {
+    "client": {
+      "status": "pending",
+      "command": "npm run mobile:e2e:client",
+      "resultUrl": "ruta-o-link-del-reporte"
+    },
+    "admin": {
+      "status": "pending",
+      "command": "npm run mobile:e2e:admin",
+      "resultUrl": "ruta-o-link-del-reporte"
+    }
+  },
+  "checks": {
+    "keyboard": false,
+    "edgeToEdge": false,
+    "photoPermissionCopy": false,
+    "secureStorePersistence": false,
+    "whatsappLaunch": false,
+    "offlineOnlineRetry": false,
+    "largeImageUpload": false
+  },
+  "media": [
+    {
+      "type": "screenshot",
+      "label": "checkout-con-comprobante",
+      "path": "ruta/local/o/link"
+    }
+  ],
+  "notes": "Copia este archivo como docs/mobile-real-test-evidence.json y marca todo en true/passed cuando exista evidencia real."
+}

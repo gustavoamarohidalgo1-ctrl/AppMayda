@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 
 import type { FilterChipRowItem } from '@appmayda/shared/admin';
+import { isProductArchived } from '@appmayda/shared/admin';
 import { ProductsModule, type ProductsModuleProps } from '../modules/ProductsModule';
 import type { ProductFilter } from '../types/admin';
 
@@ -16,11 +17,12 @@ export type ProductsContainerProps = Omit<
 export function ProductsContainer(props: ProductsContainerProps) {
   const productFilterItems = useMemo<Array<FilterChipRowItem<ProductFilter>>>(
     () => [
-      { label: 'Todos', meta: String(props.products.length), value: 'all' },
-      { label: 'Activos', meta: String(props.products.filter((product) => product.active).length), value: 'active' },
+      { label: 'Todos', meta: String(props.products.filter((product) => !isProductArchived(product)).length), value: 'all' },
+      { label: 'Activos', meta: String(props.products.filter((product) => product.active && !isProductArchived(product)).length), value: 'active' },
       { label: 'Riesgo', meta: String(props.stockRiskProducts.length), value: 'risk' },
       { label: 'Stock bajo', meta: String(props.lowStockProducts.length), value: 'low' },
-      { label: 'Pausados', meta: String(props.products.filter((product) => !product.active).length), value: 'hidden' },
+      { label: 'Pausados', meta: String(props.products.filter((product) => !product.active && !isProductArchived(product)).length), value: 'hidden' },
+      { label: 'Archivados', meta: String(props.products.filter(isProductArchived).length), value: 'archived' },
     ],
     [props.lowStockProducts.length, props.products, props.stockRiskProducts.length],
   );

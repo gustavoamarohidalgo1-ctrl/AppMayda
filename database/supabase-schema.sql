@@ -1,5 +1,28 @@
 create extension if not exists pgcrypto;
 
+create table if not exists public.stores (
+  id text primary key,
+  name text not null,
+  address text,
+  status text not null default 'active' check (status in ('active', 'inactive')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+insert into public.stores (id, name, status)
+values ('main', 'Mayda Principal', 'active')
+on conflict (id) do update
+set name = excluded.name,
+    status = excluded.status;
+
+create or replace function public.normalize_store_id(store_id_input text)
+returns text
+language sql
+immutable
+as $$
+  select coalesce(nullif(lower(regexp_replace(trim(coalesce(store_id_input, '')), '[^a-z0-9_-]+', '-', 'g')), ''), 'main')
+$$;
+
 create table if not exists public.categories (
   id text primary key,
   name text not null,
@@ -9,6 +32,7 @@ create table if not exists public.categories (
 
 create table if not exists public.products (
   id text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   name text not null,
   description text not null default '',
   cost numeric(10, 2) check (cost is null or cost >= 0),
@@ -23,15 +47,26 @@ create table if not exists public.products (
   unit text not null default 'unidad',
   tag text,
   active boolean not null default true,
+  archived_at timestamptz,
+  archived_by text,
+  archive_reason text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.products
+add column if not exists store_id text not null default 'main' references public.stores(id) on update cascade;
 
 alter table public.products
 add column if not exists min_stock integer not null default 5 check (min_stock >= 0);
 
 alter table public.products
 add column if not exists cost numeric(10, 2) check (cost is null or cost >= 0);
+
+alter table public.products
+add column if not exists archived_at timestamptz,
+add column if not exists archived_by text,
+add column if not exists archive_reason text;
 
 create or replace view public.catalog_products as
 select
@@ -48,12 +83,15 @@ select
   image_url,
   unit,
   tag,
-  active
+  active,
+  store_id
 from public.products
-where active = true;
+where active = true
+  and archived_at is null;
 
 create table if not exists public.orders (
   id text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   customer_name text not null,
   customer_phone text not null,
   customer_address text not null default '',
@@ -80,6 +118,9 @@ create table if not exists public.orders (
   client_created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.orders
+add column if not exists store_id text not null default 'main' references public.stores(id) on update cascade;
 
 alter table public.orders
 add column if not exists address_reference text not null default '';
@@ -137,6 +178,7 @@ create table if not exists public.order_items (
 
 create table if not exists public.order_status_history (
   id uuid primary key default gen_random_uuid(),
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   order_id text not null references public.orders(id) on delete cascade,
   previous_status text check (previous_status is null or previous_status in ('pending', 'confirmed', 'ready', 'delivered', 'cancelled')),
   next_status text not null check (next_status in ('pending', 'confirmed', 'ready', 'delivered', 'cancelled')),
@@ -147,6 +189,7 @@ create table if not exists public.order_status_history (
 
 create table if not exists public.order_courier_history (
   id uuid primary key default gen_random_uuid(),
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   order_id text not null references public.orders(id) on delete cascade,
   previous_courier_email text,
   next_courier_email text,
@@ -157,6 +200,7 @@ create table if not exists public.order_courier_history (
 
 create table if not exists public.order_payment_history (
   id uuid primary key default gen_random_uuid(),
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   order_id text not null references public.orders(id) on delete cascade,
   previous_payment_status text check (previous_payment_status is null or previous_payment_status in ('pending', 'review_required', 'verified', 'rejected', 'refunded')),
   next_payment_status text not null check (next_payment_status in ('pending', 'review_required', 'verified', 'rejected', 'refunded')),
@@ -164,6 +208,29 @@ create table if not exists public.order_payment_history (
   note text not null default '',
   source text not null default 'payment_changed',
   changed_at timestamptz not null default now()
+);
+
+create table if not exists public.order_claims (
+  id text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
+  order_id text not null,
+  customer_name text not null,
+  customer_phone text not null,
+  reason text not null check (reason in ('wrong_product', 'missing_item', 'damaged_product', 'delayed_delivery', 'payment_issue', 'other')),
+  status text not null default 'open' check (status in ('open', 'in_review', 'resolved', 'rejected')),
+  total numeric(10, 2) not null default 0 check (total >= 0),
+  note text,
+  photo_uri text,
+  assigned_to text,
+  due_at timestamptz,
+  resolved_at timestamptz,
+  created_by text,
+  impact jsonb not null default '{}'::jsonb,
+  compensation jsonb,
+  contact_history jsonb,
+  return_refund_workflow jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
 do $$
@@ -187,20 +254,64 @@ begin
     set public = excluded.public,
         file_size_limit = excluded.file_size_limit,
         allowed_mime_types = excluded.allowed_mime_types;
+
+    insert into storage.buckets (
+      id,
+      name,
+      public,
+      file_size_limit,
+      allowed_mime_types
+    )
+    values (
+      'product-images',
+      'product-images',
+      true,
+      5242880,
+      array['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']::text[]
+    )
+    on conflict (id) do update
+    set public = excluded.public,
+        file_size_limit = excluded.file_size_limit,
+        allowed_mime_types = excluded.allowed_mime_types;
   end if;
 end $$;
 
 create table if not exists public.admin_users (
   email text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   role text not null default 'owner' check (role in ('owner', 'seller', 'cashier', 'courier', 'accountant')),
   created_at timestamptz not null default now()
 );
 
 alter table public.admin_users
+add column if not exists store_id text not null default 'main' references public.stores(id) on update cascade;
+
+alter table public.admin_users
 add column if not exists role text not null default 'owner' check (role in ('owner', 'seller', 'cashier', 'courier', 'accountant'));
+
+create table if not exists public.approval_requests (
+  id text primary key,
+  target_id text not null,
+  action text not null,
+  title text not null default '',
+  detail text not null default '',
+  status text not null default 'pending_owner' check (status in ('approved', 'blocked', 'pending_owner', 'rejected')),
+  requested_by text not null default '',
+  requested_role text not null default '',
+  reason text not null default '',
+  requirement jsonb not null default '{}'::jsonb,
+  evidence jsonb not null default '{}'::jsonb,
+  approved_at timestamptz,
+  approved_by text,
+  rejected_at timestamptz,
+  rejected_by text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
 
 create table if not exists public.stock_movements (
   id uuid primary key default gen_random_uuid(),
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   product_id text references public.products(id) on delete set null,
   product_name text not null,
   quantity integer not null,
@@ -213,6 +324,7 @@ create table if not exists public.stock_movements (
 
 create table if not exists public.audit_events (
   id uuid primary key default gen_random_uuid(),
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   actor_email text not null default '',
   action text not null,
   entity_type text not null,
@@ -227,6 +339,7 @@ create table if not exists public.audit_events (
 
 create table if not exists public.admin_backup_runs (
   id uuid primary key default gen_random_uuid(),
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   reason text not null default 'manual',
   status text not null default 'completed' check (status in ('completed', 'failed')),
   actor_email text not null default '',
@@ -241,6 +354,7 @@ create table if not exists public.admin_backup_runs (
 
 create table if not exists public.app_error_events (
   id uuid primary key default gen_random_uuid(),
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   app_surface text not null check (app_surface in ('admin', 'customer')),
   app_version text not null default '',
   screen text not null default '',
@@ -424,6 +538,12 @@ begin
 end;
 $$;
 
+drop trigger if exists stores_set_updated_at on public.stores;
+create trigger stores_set_updated_at
+before update on public.stores
+for each row
+execute function public.set_updated_at();
+
 drop trigger if exists products_set_updated_at on public.products;
 create trigger products_set_updated_at
 before update on public.products
@@ -439,6 +559,18 @@ execute function public.set_updated_at();
 drop trigger if exists promotion_settings_set_updated_at on public.promotion_settings;
 create trigger promotion_settings_set_updated_at
 before update on public.promotion_settings
+for each row
+execute function public.set_updated_at();
+
+drop trigger if exists approval_requests_set_updated_at on public.approval_requests;
+create trigger approval_requests_set_updated_at
+before update on public.approval_requests
+for each row
+execute function public.set_updated_at();
+
+drop trigger if exists order_claims_set_updated_at on public.order_claims;
+create trigger order_claims_set_updated_at
+before update on public.order_claims
 for each row
 execute function public.set_updated_at();
 
@@ -702,7 +834,7 @@ create or replace function public.assert_rpc_rate_limit(
 returns void
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   effective_bucket text := regexp_replace(lower(coalesce(nullif(trim(bucket_input), ''), 'rpc')), '[^a-z0-9_.:-]+', '-', 'g');
@@ -970,6 +1102,7 @@ begin
   end if;
 
   insert into public.stock_movements (
+    store_id,
     product_id,
     product_name,
     quantity,
@@ -979,6 +1112,7 @@ begin
     reason
   )
   select
+    products.store_id,
     new.product_id,
     new.product_name,
     -new.quantity,
@@ -1016,6 +1150,7 @@ begin
       and order_items.product_id = products.id;
 
     insert into public.stock_movements (
+      store_id,
       product_id,
       product_name,
       quantity,
@@ -1025,6 +1160,7 @@ begin
       reason
     )
     select
+      new.store_id,
       order_items.product_id,
       order_items.product_name,
       order_items.quantity,
@@ -1054,6 +1190,7 @@ create or replace function public.get_customer_order_status(
 )
 returns table (
   id text,
+  store_id text,
   created_at timestamptz,
   client_created_at timestamptz,
   customer_name text,
@@ -1092,6 +1229,7 @@ begin
   return query
   select
     orders.id,
+    orders.store_id,
     orders.created_at,
     orders.client_created_at,
     orders.customer_name,
@@ -1137,6 +1275,7 @@ drop function if exists public.create_customer_order(jsonb);
 create or replace function public.create_customer_order(order_input jsonb)
 returns table (
   id text,
+  store_id text,
   created_at timestamptz,
   client_created_at timestamptz,
   customer_name text,
@@ -1175,6 +1314,7 @@ declare
   next_order_id text := nullif(order_input ->> 'id', '');
   order_subtotal numeric(10, 2) := 0;
   order_total numeric(10, 2) := 0;
+  requested_store_id text := public.normalize_store_id(order_input ->> 'store_id');
   requested_delivery_method text := coalesce(order_input ->> 'delivery_method', '');
   requested_delivery_fee numeric(10, 2) := greatest(coalesce(nullif(order_input ->> 'delivery_fee', '')::numeric, 0), 0);
   requested_delivery_zone_id text := nullif(trim(coalesce(order_input ->> 'delivery_zone_id', '')), '');
@@ -1199,6 +1339,7 @@ begin
     return query
     select
       orders.id,
+      orders.store_id,
       orders.created_at,
       orders.client_created_at,
       orders.customer_name,
@@ -1236,6 +1377,7 @@ begin
     left join public.order_items on order_items.order_id = orders.id
     where orders.id = next_order_id
       and regexp_replace(orders.customer_phone, '\D', '', 'g') = regexp_replace(coalesce(order_input ->> 'customer_phone', ''), '\D', '', 'g')
+      and orders.store_id = requested_store_id
     group by orders.id;
 
     if found then
@@ -1316,6 +1458,7 @@ begin
     from input_items
     join public.products on products.id = input_items.product_id
     where products.active = true
+      and products.store_id = requested_store_id
   )
   select count(*), coalesce(sum(price * quantity), 0)
   into matched_count, order_subtotal
@@ -1367,6 +1510,7 @@ begin
 
   insert into public.orders (
     id,
+    store_id,
     client_created_at,
     customer_name,
     customer_phone,
@@ -1390,6 +1534,7 @@ begin
   )
   values (
     next_order_id,
+    requested_store_id,
     coalesce(nullif(order_input ->> 'created_at', '')::timestamptz, now()),
     trim(order_input ->> 'customer_name'),
     trim(order_input ->> 'customer_phone'),
@@ -1440,11 +1585,13 @@ begin
     products.price
   from input_items
   join public.products on products.id = input_items.product_id
-  where products.active = true;
+  where products.active = true
+    and products.store_id = requested_store_id;
 
   return query
   select
     orders.id,
+    orders.store_id,
     orders.created_at,
     orders.client_created_at,
     orders.customer_name,
@@ -1573,9 +1720,13 @@ grant select, insert, update on public.operational_alert_acknowledgements to aut
 grant select, insert, update on public.operational_alert_events to authenticated;
 grant select on public.operational_health_runs to authenticated;
 grant select on public.schema_migrations to authenticated;
+grant select on public.stores to anon, authenticated;
+grant select, insert, update on public.approval_requests to authenticated;
+grant select, insert, update on public.order_claims to authenticated;
 create table if not exists public.cash_closures (
   id text primary key,
-  business_date date not null unique,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
+  business_date date not null,
   shift_id text,
   opened_at timestamptz,
   opened_by text,
@@ -1592,8 +1743,15 @@ create table if not exists public.cash_closures (
   updated_at timestamptz not null default now()
 );
 
+alter table public.cash_closures
+add column if not exists store_id text not null default 'main' references public.stores(id) on update cascade;
+
+alter table public.cash_closures
+drop constraint if exists cash_closures_business_date_key;
+
 create table if not exists public.cash_shifts (
   id text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   business_date date not null,
   status text not null default 'open' check (status in ('open', 'closed')),
   opened_at timestamptz not null default now(),
@@ -1607,8 +1765,36 @@ create table if not exists public.cash_shifts (
   updated_at timestamptz not null default now()
 );
 
+alter table public.cash_shifts
+add column if not exists store_id text not null default 'main' references public.stores(id) on update cascade;
+
+create table if not exists public.digital_payment_ledger (
+  id text primary key,
+  order_id text not null references public.orders(id) on delete cascade,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
+  method text not null check (method in ('Yape', 'Plin')),
+  expected_amount numeric(10, 2) not null default 0 check (expected_amount >= 0),
+  received_amount numeric(10, 2) not null default 0 check (received_amount >= 0),
+  refund_amount numeric(10, 2) not null default 0 check (refund_amount >= 0),
+  operation_number text,
+  proof_path text,
+  status text not null default 'pending' check (status in ('pending', 'review_required', 'approved', 'rejected', 'refunded')),
+  reconciliation_day date not null,
+  submitted_at timestamptz,
+  reviewed_by text,
+  reviewed_at timestamptz,
+  issues jsonb not null default '[]'::jsonb,
+  audit_trail jsonb not null default '[]'::jsonb,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+grant select, insert, update on public.digital_payment_ledger to authenticated;
+
 create table if not exists public.inventory_purchases (
   id text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   product_id text references public.products(id) on delete set null,
   product_name text not null,
   supplier_name text not null default 'Proveedor por definir',
@@ -1622,6 +1808,7 @@ create table if not exists public.inventory_purchases (
 
 create table if not exists public.customer_profiles (
   phone text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   display_name text,
   note text,
   last_contacted_at timestamptz,
@@ -1631,6 +1818,7 @@ create table if not exists public.customer_profiles (
 
 create table if not exists public.operating_expenses (
   id text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
   business_date date not null,
   category text not null check (category in ('movilidad', 'bolsas', 'servicios', 'sueldos', 'otros')),
   amount numeric(10, 2) not null default 0 check (amount >= 0),
@@ -1653,6 +1841,12 @@ execute function public.set_updated_at();
 drop trigger if exists cash_shifts_set_updated_at on public.cash_shifts;
 create trigger cash_shifts_set_updated_at
 before update on public.cash_shifts
+for each row
+execute function public.set_updated_at();
+
+drop trigger if exists digital_payment_ledger_set_updated_at on public.digital_payment_ledger;
+create trigger digital_payment_ledger_set_updated_at
+before update on public.digital_payment_ledger
 for each row
 execute function public.set_updated_at();
 
@@ -2018,6 +2212,7 @@ begin
   returning * into updated_product;
 
   insert into public.stock_movements (
+    store_id,
     product_id,
     product_name,
     quantity,
@@ -2027,6 +2222,7 @@ begin
     reason
   )
   values (
+    target_product.store_id,
     target_product.id,
     target_product.name,
     real_quantity,
@@ -2062,8 +2258,19 @@ set search_path = public
 as $$
 declare
   next_business_date date := coalesce(nullif(closure_input ->> 'business_date', '')::date, current_date);
-  next_closure_id text := 'cash-' || next_business_date::text;
-  next_shift_id text := coalesce(nullif(trim(coalesce(closure_input ->> 'shift_id', '')), ''), 'shift-' || next_business_date::text || '-server');
+  next_store_id text := public.normalize_store_id(closure_input ->> 'store_id');
+  requested_closure_id text := nullif(trim(coalesce(closure_input ->> 'id', '')), '');
+  next_closure_id text := coalesce(
+    requested_closure_id,
+    case
+      when next_store_id = 'main' then 'cash-' || next_business_date::text
+      else 'cash-' || next_store_id || '-' || next_business_date::text
+    end
+  );
+  next_shift_id text := coalesce(
+    nullif(trim(coalesce(closure_input ->> 'shift_id', '')), ''),
+    'shift-' || next_store_id || '-' || next_business_date::text || '-server'
+  );
   next_difference numeric := coalesce((closure_input ->> 'difference')::numeric, 0);
   next_difference_reason text := nullif(trim(coalesce(closure_input ->> 'difference_reason', '')), '');
   next_opened_at timestamptz := coalesce(nullif(closure_input ->> 'opened_at', '')::timestamptz, now());
@@ -2102,6 +2309,7 @@ begin
 
   insert into public.cash_closures (
     id,
+    store_id,
     business_date,
     shift_id,
     opened_at,
@@ -2118,6 +2326,7 @@ begin
   )
   values (
     next_closure_id,
+    next_store_id,
     next_business_date,
     next_shift_id,
     next_opened_at,
@@ -2132,7 +2341,7 @@ begin
     next_closed_by,
     next_closed_at
   )
-  on conflict (business_date) do update
+  on conflict (store_id, business_date) do update
   set shift_id = excluded.shift_id,
       opened_at = excluded.opened_at,
       opened_by = excluded.opened_by,
@@ -2149,6 +2358,7 @@ begin
 
   insert into public.cash_shifts (
     id,
+    store_id,
     business_date,
     status,
     opened_at,
@@ -2161,6 +2371,7 @@ begin
   )
   values (
     next_shift_id,
+    next_store_id,
     next_business_date,
     'closed',
     next_opened_at,
@@ -2172,7 +2383,8 @@ begin
     saved_closure.id
   )
   on conflict (id) do update
-  set status = 'closed',
+  set store_id = excluded.store_id,
+      status = 'closed',
       business_date = excluded.business_date,
       opened_at = excluded.opened_at,
       opened_by = excluded.opened_by,
@@ -2188,6 +2400,7 @@ begin
     saved_closure.business_date::text,
     jsonb_build_object(
       'business_date', saved_closure.business_date,
+      'store_id', saved_closure.store_id,
       'expected_total', saved_closure.expected_total,
       'counted_total', saved_closure.counted_total,
       'difference', saved_closure.difference,
@@ -2356,7 +2569,13 @@ begin
     raise exception 'insufficient_admin_permission';
   end if;
 
-  if (patch_input ? 'active') and not public.has_admin_permission('product.visibility.write') then
+  if (
+      patch_input ? 'active'
+      or patch_input ? 'archived_at'
+      or patch_input ? 'archived_by'
+      or patch_input ? 'archive_reason'
+    )
+    and not public.has_admin_permission('product.visibility.write') then
     raise exception 'insufficient_admin_permission';
   end if;
 
@@ -2377,6 +2596,9 @@ begin
   update public.products
   set
     active = case when patch_input ? 'active' then (patch_input ->> 'active')::boolean else active end,
+    archived_at = case when patch_input ? 'archived_at' then nullif(patch_input ->> 'archived_at', '')::timestamptz else archived_at end,
+    archived_by = case when patch_input ? 'archived_by' then nullif(trim(coalesce(patch_input ->> 'archived_by', '')), '') else archived_by end,
+    archive_reason = case when patch_input ? 'archive_reason' then nullif(trim(coalesce(patch_input ->> 'archive_reason', '')), '') else archive_reason end,
     category_id = case when patch_input ? 'category_id' then nullif(patch_input ->> 'category_id', '') else category_id end,
     cost = case when patch_input ? 'cost' then nullif(patch_input ->> 'cost', '')::numeric else cost end,
     description = case when patch_input ? 'description' then coalesce(patch_input ->> 'description', '') else description end,
@@ -2456,6 +2678,7 @@ begin
 
   insert into public.inventory_purchases (
     id,
+    store_id,
     product_id,
     product_name,
     supplier_name,
@@ -2467,6 +2690,7 @@ begin
   )
   values (
     coalesce(nullif(purchase_input ->> 'id', ''), 'purchase-' || target_product.id || '-' || extract(epoch from now())::text),
+    target_product.store_id,
     target_product.id,
     coalesce(nullif(purchase_input ->> 'product_name', ''), target_product.name),
     coalesce(nullif(purchase_input ->> 'supplier_name', ''), 'Proveedor por definir'),
@@ -2496,6 +2720,7 @@ begin
   where id = target_product.id;
 
   insert into public.stock_movements (
+    store_id,
     product_id,
     product_name,
     quantity,
@@ -2505,6 +2730,7 @@ begin
     reason
   )
   values (
+    target_product.store_id,
     target_product.id,
     target_product.name,
     purchase_quantity,
@@ -2617,9 +2843,12 @@ begin
 
   entity_type_value := case tg_table_name
     when 'admin_users' then 'admin_user'
+    when 'approval_requests' then 'report'
     when 'cash_closures' then 'report'
     when 'categories' then 'category'
+    when 'digital_payment_ledger' then 'payment'
     when 'inventory_purchases' then 'stock'
+    when 'order_claims' then 'order'
     when 'orders' then 'order'
     when 'products' then 'product'
     when 'promotion_settings' then 'promotion'
@@ -2638,9 +2867,12 @@ begin
   audit_action := entity_type_value || '_' || lower(tg_op);
   audit_detail := case tg_table_name
     when 'admin_users' then coalesce(row_data ->> 'email', 'Usuario admin')
+    when 'approval_requests' then coalesce(row_data ->> 'title', row_data ->> 'action', row_data ->> 'id', 'Solicitud de aprobacion')
     when 'cash_closures' then coalesce(row_data ->> 'business_date', row_data ->> 'id', 'Cierre de caja')
     when 'categories' then coalesce(row_data ->> 'name', row_data ->> 'id', 'Categoria')
+    when 'digital_payment_ledger' then coalesce(row_data ->> 'order_id', row_data ->> 'id', 'Pago digital')
     when 'inventory_purchases' then coalesce(row_data ->> 'product_name', row_data ->> 'id', 'Compra')
+    when 'order_claims' then coalesce(row_data ->> 'order_id', row_data ->> 'id', 'Reclamo')
     when 'orders' then coalesce(row_data ->> 'id', 'Pedido')
     when 'products' then coalesce(row_data ->> 'name', row_data ->> 'id', 'Producto')
     when 'promotion_settings' then coalesce(row_data ->> 'id', 'Promociones')
@@ -2652,7 +2884,7 @@ begin
     audit_detail := audit_detail || ' - campos: ' || array_to_string(changed_fields, ', ');
   end if;
 
-  if tg_table_name in ('admin_users', 'cash_closures')
+  if tg_table_name in ('admin_users', 'approval_requests', 'cash_closures', 'digital_payment_ledger', 'order_claims')
     or changed_fields && array[
       'active',
       'cost',
@@ -2669,6 +2901,7 @@ begin
   end if;
 
   insert into public.audit_events (
+    store_id,
     actor_email,
     action,
     entity_type,
@@ -2680,6 +2913,7 @@ begin
     risk_level
   )
   values (
+    public.normalize_store_id(row_data ->> 'store_id'),
     coalesce(nullif(auth.jwt() ->> 'email', ''), 'server'),
     audit_action,
     entity_type_value,
@@ -2759,6 +2993,12 @@ after insert or update or delete on public.admin_users
 for each row
 execute function public.record_admin_table_audit_event();
 
+drop trigger if exists approval_requests_admin_audit on public.approval_requests;
+create trigger approval_requests_admin_audit
+after insert or update or delete on public.approval_requests
+for each row
+execute function public.record_admin_table_audit_event();
+
 drop trigger if exists cash_closures_admin_audit on public.cash_closures;
 create trigger cash_closures_admin_audit
 after insert or update or delete on public.cash_closures
@@ -2774,6 +3014,12 @@ execute function public.record_admin_table_audit_event();
 drop trigger if exists inventory_purchases_admin_audit on public.inventory_purchases;
 create trigger inventory_purchases_admin_audit
 after insert or update or delete on public.inventory_purchases
+for each row
+execute function public.record_admin_table_audit_event();
+
+drop trigger if exists order_claims_admin_audit on public.order_claims;
+create trigger order_claims_admin_audit
+after insert or update or delete on public.order_claims
 for each row
 execute function public.record_admin_table_audit_event();
 
@@ -2801,6 +3047,144 @@ after insert or update or delete on public.stock_movements
 for each row
 execute function public.record_admin_table_audit_event();
 
+drop trigger if exists digital_payment_ledger_admin_audit on public.digital_payment_ledger;
+create trigger digital_payment_ledger_admin_audit
+after insert or update or delete on public.digital_payment_ledger
+for each row
+execute function public.record_admin_table_audit_event();
+
+create or replace function public.resolve_approval_request(
+  request_id_input text,
+  status_input text,
+  actor_email_input text default null
+)
+returns setof public.approval_requests
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  actor_email_value text := coalesce(nullif(actor_email_input, ''), auth.jwt() ->> 'email', 'owner');
+  target_request public.approval_requests%rowtype;
+  updated_request public.approval_requests%rowtype;
+begin
+  if not public.has_admin_role(array['owner']) then
+    raise exception 'insufficient_admin_permission';
+  end if;
+
+  if status_input not in ('approved', 'rejected') then
+    raise exception 'invalid_approval_status';
+  end if;
+
+  select *
+  into target_request
+  from public.approval_requests
+  where id = request_id_input
+  for update;
+
+  if not found then
+    raise exception 'approval_request_not_found';
+  end if;
+
+  if target_request.status = 'blocked' and status_input = 'approved' then
+    raise exception 'approval_request_blocked';
+  end if;
+
+  update public.approval_requests
+  set
+    approved_at = case when status_input = 'approved' then now() else approved_at end,
+    approved_by = case when status_input = 'approved' then actor_email_value else approved_by end,
+    rejected_at = case when status_input = 'rejected' then now() else rejected_at end,
+    rejected_by = case when status_input = 'rejected' then actor_email_value else rejected_by end,
+    status = status_input,
+    updated_at = now()
+  where id = request_id_input
+  returning * into updated_request;
+
+  insert into public.audit_events (
+    store_id,
+    actor_email,
+    action,
+    entity_type,
+    entity_id,
+    detail,
+    device_id,
+    metadata,
+    risk_level
+  )
+  values (
+    'main',
+    actor_email_value,
+    case when status_input = 'approved' then 'approval_request_approved_rpc' else 'approval_request_rejected_rpc' end,
+    'report',
+    updated_request.target_id,
+    coalesce(updated_request.title, updated_request.action, updated_request.id),
+    'server-rpc',
+    jsonb_build_object(
+      'approval_request_id', updated_request.id,
+      'approval_status', updated_request.status,
+      'action', updated_request.action
+    ),
+    'high'
+  );
+
+  return next updated_request;
+end;
+$$;
+
+create or replace function public.cleanup_orphan_product_images(max_age_hours_input integer default 24)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  deleted_count integer := 0;
+begin
+  if not public.has_admin_permission('product.delete') then
+    raise exception 'insufficient_admin_permission';
+  end if;
+
+  with deleted as (
+    delete from storage.objects
+    where bucket_id = 'product-images'
+      and created_at < now() - make_interval(hours => greatest(max_age_hours_input, 1))
+      and not exists (
+        select 1
+        from public.products
+        where image_url like '%' || storage.objects.name
+      )
+    returning 1
+  )
+  select count(*) into deleted_count from deleted;
+
+  insert into public.audit_events (
+    store_id,
+    actor_email,
+    action,
+    entity_type,
+    entity_id,
+    detail,
+    device_id,
+    metadata,
+    risk_level
+  )
+  values (
+    'main',
+    coalesce(auth.jwt() ->> 'email', 'server'),
+    'product_images_orphan_cleanup',
+    'product',
+    'product-images',
+    deleted_count || ' imagenes huerfanas eliminadas',
+    'server-rpc',
+    jsonb_build_object('deleted_count', deleted_count, 'max_age_hours', greatest(max_age_hours_input, 1)),
+    'normal'
+  );
+
+  return deleted_count;
+end;
+$$;
+
 revoke all on function public.record_server_audit_event(text, text, text, text, jsonb, text) from public;
 revoke all on function public.claim_admin_rpc_action(text, text, text, text) from public;
 revoke all on function public.get_rpc_rate_limit_subject(text) from public;
@@ -2822,12 +3206,20 @@ grant execute on function public.close_cash_day(jsonb) to authenticated;
 grant execute on function public.run_privacy_retention_cleanup(jsonb) to authenticated;
 grant execute on function public.update_product_patch(text, timestamptz, jsonb) to authenticated;
 grant execute on function public.record_purchase_restock(jsonb) to authenticated;
+grant execute on function public.resolve_approval_request(text, text, text) to authenticated;
+grant execute on function public.cleanup_orphan_product_images(integer) to authenticated;
 
 create index if not exists products_active_idx on public.products(active);
 create index if not exists products_category_idx on public.products(category_id);
+create index if not exists products_store_active_idx on public.products(store_id, active);
+create index if not exists products_store_category_idx on public.products(store_id, category_id);
+create index if not exists products_store_archived_idx on public.products(store_id, archived_at);
 create index if not exists orders_status_idx on public.orders(status);
 create index if not exists orders_created_at_idx on public.orders(created_at desc);
 create index if not exists orders_client_created_at_idx on public.orders(client_created_at desc);
+create index if not exists orders_store_created_at_idx on public.orders(store_id, created_at desc);
+create index if not exists orders_store_status_idx on public.orders(store_id, status);
+create index if not exists orders_store_payment_idx on public.orders(store_id, payment_method, payment_status);
 create index if not exists orders_payment_operation_number_idx
 on public.orders(payment_method, payment_operation_number)
 where payment_operation_number is not null;
@@ -2838,12 +3230,19 @@ create index if not exists order_courier_history_order_id_idx on public.order_co
 create index if not exists order_courier_history_changed_at_idx on public.order_courier_history(changed_at desc);
 create index if not exists order_payment_history_order_id_idx on public.order_payment_history(order_id, changed_at desc);
 create index if not exists order_payment_history_changed_at_idx on public.order_payment_history(changed_at desc);
+create index if not exists order_claims_store_created_idx on public.order_claims(store_id, created_at desc);
+create index if not exists order_claims_order_id_idx on public.order_claims(order_id);
+create index if not exists order_claims_status_idx on public.order_claims(store_id, status);
+create index if not exists order_claims_reason_idx on public.order_claims(store_id, reason);
 create index if not exists stock_movements_created_at_idx on public.stock_movements(created_at desc);
 create index if not exists stock_movements_product_id_idx on public.stock_movements(product_id);
+create index if not exists stock_movements_store_created_at_idx on public.stock_movements(store_id, created_at desc);
 create index if not exists audit_events_created_at_idx on public.audit_events(created_at desc);
 create index if not exists audit_events_entity_idx on public.audit_events(entity_type, entity_id);
 create index if not exists audit_events_device_id_idx on public.audit_events(device_id);
 create index if not exists audit_events_risk_level_idx on public.audit_events(risk_level);
+create index if not exists approval_requests_status_created_idx on public.approval_requests(status, created_at desc);
+create index if not exists approval_requests_action_target_idx on public.approval_requests(action, target_id);
 create index if not exists admin_backup_runs_created_at_idx on public.admin_backup_runs(created_at desc);
 create index if not exists admin_backup_runs_expires_at_idx on public.admin_backup_runs(expires_at);
 create index if not exists admin_backup_runs_reason_idx on public.admin_backup_runs(reason);
@@ -2868,15 +3267,30 @@ create index if not exists operational_health_runs_started_at_idx on public.oper
 create index if not exists operational_health_runs_status_idx on public.operational_health_runs(status, started_at desc);
 create index if not exists operational_health_runs_finished_at_idx on public.operational_health_runs(finished_at desc);
 create index if not exists schema_migrations_applied_at_idx on public.schema_migrations(applied_at desc);
+create index if not exists admin_users_store_role_idx on public.admin_users(store_id, role);
+create unique index if not exists cash_closures_store_business_date_key on public.cash_closures(store_id, business_date);
+create index if not exists cash_shifts_store_business_date_idx on public.cash_shifts(store_id, business_date, status);
+create unique index if not exists digital_payment_ledger_operation_unique_idx
+on public.digital_payment_ledger(store_id, method, lower(trim(operation_number)))
+where operation_number is not null and trim(operation_number) <> '';
+create unique index if not exists digital_payment_ledger_proof_unique_idx
+on public.digital_payment_ledger(store_id, lower(trim(proof_path)))
+where proof_path is not null and trim(proof_path) <> '';
+create index if not exists digital_payment_ledger_store_day_idx on public.digital_payment_ledger(store_id, reconciliation_day desc);
+create index if not exists digital_payment_ledger_order_id_idx on public.digital_payment_ledger(order_id);
+create index if not exists digital_payment_ledger_status_idx on public.digital_payment_ledger(store_id, status);
 
 alter table public.categories enable row level security;
+alter table public.stores enable row level security;
 alter table public.products enable row level security;
 alter table public.orders enable row level security;
 alter table public.order_items enable row level security;
 alter table public.order_status_history enable row level security;
 alter table public.order_courier_history enable row level security;
 alter table public.order_payment_history enable row level security;
+alter table public.order_claims enable row level security;
 alter table public.admin_users enable row level security;
+alter table public.approval_requests enable row level security;
 alter table public.stock_movements enable row level security;
 alter table public.audit_events enable row level security;
 alter table public.admin_backup_runs enable row level security;
@@ -2892,18 +3306,54 @@ alter table public.schema_migrations enable row level security;
 alter table public.promotion_settings enable row level security;
 alter table public.cash_closures enable row level security;
 alter table public.cash_shifts enable row level security;
+alter table public.digital_payment_ledger enable row level security;
 alter table public.operating_expenses enable row level security;
 alter table public.inventory_purchases enable row level security;
 alter table public.customer_profiles enable row level security;
 
 revoke select on public.products from anon;
 grant select on public.catalog_products to anon, authenticated;
+grant usage on schema public to service_role;
+grant all privileges on all tables in schema public to service_role;
+grant all privileges on all sequences in schema public to service_role;
 
 drop policy if exists "Admins can read their own access row" on public.admin_users;
 create policy "Admins can read their own access row"
 on public.admin_users for select
 to authenticated
 using (email = auth.jwt() ->> 'email');
+
+drop policy if exists "Approval requests are readable by admins" on public.approval_requests;
+create policy "Approval requests are readable by admins"
+on public.approval_requests for select
+to authenticated
+using (public.has_admin_role(array['owner', 'seller', 'cashier', 'courier', 'accountant']));
+
+drop policy if exists "Admins can create approval requests" on public.approval_requests;
+create policy "Admins can create approval requests"
+on public.approval_requests for insert
+to authenticated
+with check (public.has_admin_role(array['owner', 'seller', 'cashier', 'courier', 'accountant']));
+
+drop policy if exists "Owners can resolve approval requests" on public.approval_requests;
+create policy "Owners can resolve approval requests"
+on public.approval_requests for update
+to authenticated
+using (public.has_admin_role(array['owner']))
+with check (public.has_admin_role(array['owner']));
+
+drop policy if exists "Stores are readable" on public.stores;
+create policy "Stores are readable"
+on public.stores for select
+to anon, authenticated
+using (status = 'active' or public.has_admin_role(array['owner']));
+
+drop policy if exists "Owners can manage stores" on public.stores;
+create policy "Owners can manage stores"
+on public.stores for all
+to authenticated
+using (public.has_admin_role(array['owner']))
+with check (public.has_admin_role(array['owner']));
 
 drop policy if exists "Categories are readable" on public.categories;
 create policy "Categories are readable"
@@ -2998,13 +3448,59 @@ on public.order_payment_history for select
 to authenticated
 using (public.has_admin_role(array['owner', 'seller', 'cashier', 'courier', 'accountant']));
 
+drop policy if exists "Order claims are readable by admins" on public.order_claims;
+create policy "Order claims are readable by admins"
+on public.order_claims for select
+to authenticated
+using (public.has_admin_role(array['owner', 'seller', 'cashier', 'courier', 'accountant']));
+
+drop policy if exists "Order managers can create claims" on public.order_claims;
+create policy "Order managers can create claims"
+on public.order_claims for insert
+to authenticated
+with check (public.has_admin_role(array['owner', 'seller']));
+
+drop policy if exists "Order managers can update claims" on public.order_claims;
+create policy "Order managers can update claims"
+on public.order_claims for update
+to authenticated
+using (public.has_admin_role(array['owner', 'seller']))
+with check (public.has_admin_role(array['owner', 'seller']));
+
+drop policy if exists "Payment operators can read digital ledger" on public.digital_payment_ledger;
+create policy "Payment operators can read digital ledger"
+on public.digital_payment_ledger for select
+to authenticated
+using (public.has_admin_role(array['owner', 'seller', 'cashier', 'accountant']));
+
+drop policy if exists "Payment operators can insert digital ledger" on public.digital_payment_ledger;
+create policy "Payment operators can insert digital ledger"
+on public.digital_payment_ledger for insert
+to authenticated
+with check (public.has_admin_role(array['owner', 'seller', 'cashier']));
+
+drop policy if exists "Payment operators can update digital ledger" on public.digital_payment_ledger;
+create policy "Payment operators can update digital ledger"
+on public.digital_payment_ledger for update
+to authenticated
+using (public.has_admin_role(array['owner', 'cashier', 'accountant']))
+with check (public.has_admin_role(array['owner', 'cashier', 'accountant']));
+
 do $$
 begin
   if to_regclass('storage.objects') is not null then
     execute 'drop policy if exists "Customers can upload payment proofs" on storage.objects';
     execute 'drop policy if exists "Payment proofs are readable" on storage.objects';
     execute 'drop policy if exists "Payment proofs are readable by admins" on storage.objects';
+    execute 'drop policy if exists "Product images are publicly readable" on storage.objects';
+    execute 'drop policy if exists "Catalog managers can upload product images" on storage.objects';
+    execute 'drop policy if exists "Catalog managers can update product images" on storage.objects';
+    execute 'drop policy if exists "Catalog managers can delete product images" on storage.objects';
     execute 'create policy "Payment proofs are readable by admins" on storage.objects for select to authenticated using (bucket_id = ''payment-proofs'' and public.has_admin_role(array[''owner'', ''seller'', ''cashier'']))';
+    execute 'create policy "Product images are publicly readable" on storage.objects for select to anon, authenticated using (bucket_id = ''product-images'')';
+    execute 'create policy "Catalog managers can upload product images" on storage.objects for insert to authenticated with check (bucket_id = ''product-images'' and public.has_admin_permission(''product.basic.write''))';
+    execute 'create policy "Catalog managers can update product images" on storage.objects for update to authenticated using (bucket_id = ''product-images'' and public.has_admin_permission(''product.basic.write'')) with check (bucket_id = ''product-images'' and public.has_admin_permission(''product.basic.write''))';
+    execute 'create policy "Catalog managers can delete product images" on storage.objects for delete to authenticated using (bucket_id = ''product-images'' and public.has_admin_permission(''product.delete''))';
   end if;
 end $$;
 
@@ -3218,6 +3714,691 @@ to authenticated
 using (public.has_admin_role(array['owner', 'seller']))
 with check (public.has_admin_role(array['owner', 'seller']));
 
+create table if not exists public.admin_permission_overrides (
+  user_email text not null,
+  permission text not null,
+  allowed boolean not null,
+  reason text not null default '',
+  created_by text,
+  updated_by text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (user_email, permission)
+);
+
+create index if not exists admin_permission_overrides_email_idx
+on public.admin_permission_overrides(lower(user_email));
+
+drop trigger if exists admin_permission_overrides_set_updated_at on public.admin_permission_overrides;
+create trigger admin_permission_overrides_set_updated_at
+before update on public.admin_permission_overrides
+for each row
+execute function public.set_updated_at();
+
+drop trigger if exists admin_permission_overrides_admin_audit on public.admin_permission_overrides;
+create trigger admin_permission_overrides_admin_audit
+after insert or update or delete on public.admin_permission_overrides
+for each row
+execute function public.record_admin_table_audit_event();
+
+alter table public.admin_permission_overrides enable row level security;
+grant select, insert, update, delete on public.admin_permission_overrides to authenticated;
+
+drop policy if exists "Admins can read own permission overrides" on public.admin_permission_overrides;
+create policy "Admins can read own permission overrides"
+on public.admin_permission_overrides for select
+to authenticated
+using (
+  public.has_admin_role(array['owner'])
+  or lower(user_email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+);
+
+drop policy if exists "Owners can manage permission overrides" on public.admin_permission_overrides;
+create policy "Owners can manage permission overrides"
+on public.admin_permission_overrides for all
+to authenticated
+using (public.has_admin_role(array['owner']))
+with check (public.has_admin_role(array['owner']));
+
+create or replace function public.has_admin_permission(permission_input text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  with current_admin as (
+    select
+      coalesce(auth.jwt() ->> 'email', '') as email,
+      public.admin_role() as role
+  ),
+  user_override as (
+    select allowed
+    from public.admin_permission_overrides
+    where lower(user_email) = lower((select email from current_admin))
+      and permission = permission_input
+    limit 1
+  )
+  select coalesce(
+    (select allowed from user_override),
+    case (select role from current_admin)
+      when 'owner' then true
+      when 'seller' then permission_input = any(array[
+        'customers.read',
+        'orders.cancel',
+        'orders.dispatch.write',
+        'orders.detail.write',
+        'orders.payment.write',
+        'orders.read',
+        'orders.status.write',
+        'product.basic.write',
+        'product.read',
+        'product.stock.write',
+        'product.visibility.write',
+        'purchases.manage'
+      ])
+      when 'cashier' then permission_input = any(array[
+        'cash.manage',
+        'orders.payment.write',
+        'orders.read',
+        'product.read'
+      ])
+      when 'courier' then permission_input = any(array[
+        'orders.read',
+        'orders.status.write'
+      ])
+      when 'accountant' then permission_input = any(array[
+        'audit.read',
+        'customers.read',
+        'orders.read',
+        'product.export',
+        'product.read',
+        'reports.view'
+      ])
+      else false
+    end,
+    false
+  );
+$$;
+
+create table if not exists public.accounting_ledger_entries (
+  id text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
+  business_date date not null,
+  source text not null check (source in ('cash_closure', 'expense', 'order', 'purchase', 'refund', 'stock_movement')),
+  source_id text not null,
+  account text not null check (account in ('accounts_payable', 'accounts_receivable', 'cash', 'cash_difference', 'digital_wallet', 'expenses', 'inventory', 'refunds', 'sales_revenue', 'shrinkage')),
+  direction text not null check (direction in ('credit', 'debit')),
+  amount numeric(10, 2) not null check (amount >= 0),
+  title text not null default '',
+  detail text not null default '',
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists accounting_ledger_entries_store_day_idx
+on public.accounting_ledger_entries(store_id, business_date desc);
+
+create index if not exists accounting_ledger_entries_source_idx
+on public.accounting_ledger_entries(source, source_id);
+
+alter table public.accounting_ledger_entries enable row level security;
+grant select, insert on public.accounting_ledger_entries to authenticated;
+
+drop policy if exists "Finance admins can read accounting ledger" on public.accounting_ledger_entries;
+create policy "Finance admins can read accounting ledger"
+on public.accounting_ledger_entries for select
+to authenticated
+using (public.has_admin_permission('reports.view') or public.has_admin_permission('cash.manage'));
+
+drop policy if exists "Finance admins can insert accounting ledger" on public.accounting_ledger_entries;
+create policy "Finance admins can insert accounting ledger"
+on public.accounting_ledger_entries for insert
+to authenticated
+with check (public.has_admin_role(array['owner', 'cashier', 'accountant']));
+
+create table if not exists public.inventory_lots (
+  id text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
+  product_id text not null,
+  product_name text not null,
+  lot_code text not null,
+  supplier_name text not null default '',
+  received_quantity integer not null check (received_quantity >= 0),
+  remaining_quantity integer not null check (remaining_quantity >= 0),
+  unit_cost numeric(10, 2) not null default 0 check (unit_cost >= 0),
+  received_at timestamptz not null default now(),
+  received_by text,
+  expires_at date not null,
+  status text not null default 'available' check (status in ('available', 'depleted', 'expired', 'reserved', 'wasted')),
+  waste_reason text,
+  wasted_quantity integer not null default 0 check (wasted_quantity >= 0),
+  wasted_at timestamptz,
+  wasted_by text,
+  sale_allocations jsonb not null default '[]'::jsonb,
+  client_action_id text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists inventory_lots_store_expiry_idx
+on public.inventory_lots(store_id, expires_at, status);
+
+create index if not exists inventory_lots_product_idx
+on public.inventory_lots(product_id, expires_at);
+
+drop trigger if exists inventory_lots_set_updated_at on public.inventory_lots;
+create trigger inventory_lots_set_updated_at
+before update on public.inventory_lots
+for each row
+execute function public.set_updated_at();
+
+drop trigger if exists inventory_lots_admin_audit on public.inventory_lots;
+create trigger inventory_lots_admin_audit
+after insert or update or delete on public.inventory_lots
+for each row
+execute function public.record_admin_table_audit_event();
+
+alter table public.inventory_lots enable row level security;
+grant select, insert, update on public.inventory_lots to authenticated;
+
+drop policy if exists "Inventory lots are readable by catalog admins" on public.inventory_lots;
+create policy "Inventory lots are readable by catalog admins"
+on public.inventory_lots for select
+to authenticated
+using (public.has_admin_permission('product.read') or public.has_admin_permission('orders.read'));
+
+drop policy if exists "Stock managers can create inventory lots" on public.inventory_lots;
+create policy "Stock managers can create inventory lots"
+on public.inventory_lots for insert
+to authenticated
+with check (public.has_admin_permission('product.stock.write') or public.has_admin_permission('purchases.manage'));
+
+drop policy if exists "Stock managers can update inventory lots" on public.inventory_lots;
+create policy "Stock managers can update inventory lots"
+on public.inventory_lots for update
+to authenticated
+using (public.has_admin_permission('product.stock.write') or public.has_admin_permission('purchases.manage'))
+with check (public.has_admin_permission('product.stock.write') or public.has_admin_permission('purchases.manage'));
+
+alter table public.cash_shifts
+add column if not exists review_status text not null default 'open',
+add column if not exists reviewed_at timestamptz,
+add column if not exists reviewed_by text,
+add column if not exists review_requested_at timestamptz,
+add column if not exists review_requested_by text,
+add column if not exists approved_at timestamptz,
+add column if not exists approved_by text,
+add column if not exists locked_at timestamptz,
+add column if not exists reopened_at timestamptz,
+add column if not exists reopened_by text,
+add column if not exists reopen_reason text;
+
+alter table public.cash_shifts
+drop constraint if exists cash_shifts_review_status_check;
+
+alter table public.cash_shifts
+add constraint cash_shifts_review_status_check
+check (review_status in ('approved', 'counted', 'locked', 'open', 'reopened', 'review_required'));
+
+alter table public.cash_closures
+add column if not exists review_status text not null default 'counted',
+add column if not exists approved_at timestamptz,
+add column if not exists approved_by text,
+add column if not exists locked_at timestamptz,
+add column if not exists reopened_at timestamptz,
+add column if not exists reopened_by text,
+add column if not exists reopen_reason text;
+
+alter table public.cash_closures
+drop constraint if exists cash_closures_review_status_check;
+
+alter table public.cash_closures
+add constraint cash_closures_review_status_check
+check (review_status in ('approved', 'counted', 'locked', 'open', 'reopened', 'review_required'));
+
+create or replace function public.set_cash_closure_review_status()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if abs(coalesce(new.difference, 0)) >= 0.01
+     and (new.review_status is null or new.review_status = 'counted') then
+    new.review_status := 'review_required';
+  elsif new.review_status is null then
+    new.review_status := 'counted';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists cash_closures_review_status on public.cash_closures;
+create trigger cash_closures_review_status
+before insert or update on public.cash_closures
+for each row
+execute function public.set_cash_closure_review_status();
+
+create or replace function public.set_cash_shift_review_status()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  closure_difference numeric := 0;
+begin
+  if new.status = 'open' and (new.review_status is null or new.review_status = '') then
+    new.review_status := 'open';
+    return new;
+  end if;
+
+  if new.status = 'closed' and (new.review_status is null or new.review_status = 'open') then
+    select coalesce(difference, 0)
+    into closure_difference
+    from public.cash_closures
+    where id = new.closure_id;
+
+    if abs(closure_difference) >= 0.01 then
+      new.review_status := 'review_required';
+      new.review_requested_at := coalesce(new.review_requested_at, new.closed_at, now());
+      new.review_requested_by := coalesce(new.review_requested_by, new.closed_by);
+    else
+      new.review_status := 'counted';
+      new.reviewed_at := coalesce(new.reviewed_at, new.closed_at, now());
+      new.reviewed_by := coalesce(new.reviewed_by, new.closed_by);
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists cash_shifts_review_status on public.cash_shifts;
+create trigger cash_shifts_review_status
+before insert or update on public.cash_shifts
+for each row
+execute function public.set_cash_shift_review_status();
+
+do $$
+declare
+  table_name text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach table_name in array array[
+      'admin_permission_overrides',
+      'admin_rpc_action_receipts',
+      'admin_users',
+      'approval_requests',
+      'audit_events',
+      'cash_closures',
+      'cash_shifts',
+      'digital_payment_ledger',
+      'inventory_lots',
+      'inventory_purchases',
+      'operating_expenses',
+      'order_claims',
+      'orders',
+      'products',
+      'stock_movements'
+    ]
+    loop
+      if to_regclass(format('public.%I', table_name)) is not null
+         and not exists (
+           select 1
+           from pg_publication_tables
+           where pubname = 'supabase_realtime'
+             and schemaname = 'public'
+             and tablename = table_name
+         ) then
+        execute format('alter publication supabase_realtime add table public.%I', table_name);
+      end if;
+    end loop;
+  end if;
+end $$;
+
+alter table public.products
+add column if not exists barcode text;
+
+create unique index if not exists products_store_barcode_unique_idx
+on public.products(store_id, barcode)
+where barcode is not null and barcode <> '';
+
+create or replace view public.catalog_products as
+select
+  id,
+  name,
+  description,
+  price,
+  old_price,
+  rating,
+  sold_count,
+  stock,
+  min_stock,
+  category_id,
+  image_url,
+  unit,
+  tag,
+  active,
+  barcode,
+  store_id
+from public.products
+where active = true
+  and archived_at is null;
+
+create or replace function public.has_admin_permission(permission_input text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  with current_admin as (
+    select
+      coalesce(auth.jwt() ->> 'email', '') as email,
+      public.admin_role() as role
+  ),
+  user_override as (
+    select allowed
+    from public.admin_permission_overrides
+    where lower(user_email) = lower((select email from current_admin))
+      and permission = permission_input
+    limit 1
+  )
+  select coalesce(
+    (select allowed from user_override),
+    case (select role from current_admin)
+      when 'owner' then true
+      when 'seller' then permission_input = any(array[
+        'customers.read',
+        'orders.cancel',
+        'orders.dispatch.write',
+        'orders.detail.write',
+        'orders.payment.write',
+        'orders.read',
+        'orders.status.write',
+        'pos.sell',
+        'product.basic.write',
+        'product.read',
+        'product.stock.write',
+        'product.visibility.write',
+        'purchases.manage'
+      ])
+      when 'cashier' then permission_input = any(array[
+        'cash.manage',
+        'orders.payment.write',
+        'orders.read',
+        'pos.sell',
+        'product.read'
+      ])
+      when 'courier' then permission_input = any(array[
+        'orders.read',
+        'orders.status.write'
+      ])
+      when 'accountant' then permission_input = any(array[
+        'audit.read',
+        'customers.read',
+        'orders.read',
+        'product.export',
+        'product.read',
+        'reports.view'
+      ])
+      else false
+    end,
+    false
+  );
+$$;
+
+create table if not exists public.admin_presence (
+  id text primary key,
+  admin_email text not null,
+  admin_name text,
+  role text check (role in ('owner', 'seller', 'cashier', 'accountant', 'courier')),
+  active_tab text not null,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
+  status text not null default 'active' check (status in ('active', 'idle')),
+  device_id text,
+  session_id text,
+  last_seen_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists admin_presence_seen_idx
+on public.admin_presence(last_seen_at desc);
+
+drop trigger if exists admin_presence_set_updated_at on public.admin_presence;
+create trigger admin_presence_set_updated_at
+before update on public.admin_presence
+for each row
+execute function public.set_updated_at();
+
+alter table public.admin_presence enable row level security;
+grant select, insert, update, delete on public.admin_presence to authenticated;
+
+drop policy if exists "Admins can read admin presence" on public.admin_presence;
+create policy "Admins can read admin presence"
+on public.admin_presence for select
+to authenticated
+using (public.has_admin_role(array['owner', 'seller', 'cashier', 'accountant', 'courier']));
+
+drop policy if exists "Admins can upsert own presence" on public.admin_presence;
+create policy "Admins can upsert own presence"
+on public.admin_presence for all
+to authenticated
+using (
+  public.has_admin_role(array['owner', 'seller', 'cashier', 'accountant', 'courier'])
+  and lower(admin_email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+)
+with check (
+  public.has_admin_role(array['owner', 'seller', 'cashier', 'accountant', 'courier'])
+  and lower(admin_email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+);
+
+create table if not exists public.admin_record_locks (
+  id text primary key,
+  entity_type text not null check (entity_type in ('cash_closure', 'claim', 'order', 'product')),
+  entity_id text not null,
+  entity_label text,
+  admin_email text not null,
+  admin_name text,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
+  device_id text,
+  session_id text,
+  acquired_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists admin_record_locks_entity_idx
+on public.admin_record_locks(entity_type, entity_id, expires_at desc);
+
+create index if not exists admin_record_locks_admin_idx
+on public.admin_record_locks(lower(admin_email), updated_at desc);
+
+drop trigger if exists admin_record_locks_set_updated_at on public.admin_record_locks;
+create trigger admin_record_locks_set_updated_at
+before update on public.admin_record_locks
+for each row
+execute function public.set_updated_at();
+
+alter table public.admin_record_locks enable row level security;
+grant select, insert, update, delete on public.admin_record_locks to authenticated;
+
+drop policy if exists "Admins can read record locks" on public.admin_record_locks;
+create policy "Admins can read record locks"
+on public.admin_record_locks for select
+to authenticated
+using (public.has_admin_role(array['owner', 'seller', 'cashier', 'accountant', 'courier']));
+
+drop policy if exists "Admins can manage own record locks" on public.admin_record_locks;
+create policy "Admins can manage own record locks"
+on public.admin_record_locks for all
+to authenticated
+using (
+  public.has_admin_role(array['owner', 'seller', 'cashier', 'accountant', 'courier'])
+  and lower(admin_email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+)
+with check (
+  public.has_admin_role(array['owner', 'seller', 'cashier', 'accountant', 'courier'])
+  and lower(admin_email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+);
+
+create table if not exists public.admin_remote_config (
+  id text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
+  feature_flags jsonb not null default '{}'::jsonb,
+  pricing_rules jsonb not null default '{}'::jsonb,
+  cash_rules jsonb not null default '{}'::jsonb,
+  alert_rules jsonb not null default '{}'::jsonb,
+  business_hours jsonb not null default '{}'::jsonb,
+  updated_by text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+drop trigger if exists admin_remote_config_set_updated_at on public.admin_remote_config;
+create trigger admin_remote_config_set_updated_at
+before update on public.admin_remote_config
+for each row
+execute function public.set_updated_at();
+
+drop trigger if exists admin_remote_config_admin_audit on public.admin_remote_config;
+create trigger admin_remote_config_admin_audit
+after insert or update or delete on public.admin_remote_config
+for each row
+execute function public.record_admin_table_audit_event();
+
+alter table public.admin_remote_config enable row level security;
+grant select, insert, update, delete on public.admin_remote_config to authenticated;
+
+drop policy if exists "Admins can read remote config" on public.admin_remote_config;
+create policy "Admins can read remote config"
+on public.admin_remote_config for select
+to authenticated
+using (public.has_admin_role(array['owner', 'seller', 'cashier', 'accountant', 'courier']));
+
+drop policy if exists "Owners can manage remote config" on public.admin_remote_config;
+create policy "Owners can manage remote config"
+on public.admin_remote_config for all
+to authenticated
+using (public.has_admin_role(array['owner']))
+with check (public.has_admin_role(array['owner']));
+
+insert into public.admin_remote_config (
+  id,
+  store_id,
+  feature_flags,
+  pricing_rules,
+  cash_rules,
+  alert_rules,
+  business_hours,
+  updated_by
+)
+values (
+  'config-main',
+  'main',
+  '{"pos_quick_sale": true, "barcode_scanning": true, "live_record_locks": true, "presence_center": true, "historical_report_snapshots": true}'::jsonb,
+  '{"minimumMarginRate": 0.22}'::jsonb,
+  '{"cashDifferenceReviewAmount": 1, "requireOpenShiftForPos": true}'::jsonb,
+  '{"criticalStockThreshold": 2, "lowStockThreshold": 5, "staleLockMinutes": 2}'::jsonb,
+  '{"open": "08:00", "close": "21:00", "timezone": "America/Lima"}'::jsonb,
+  'migration'
+)
+on conflict (id) do nothing;
+
+create table if not exists public.pos_receipts (
+  id text primary key,
+  order_id text not null,
+  receipt_number text not null,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
+  cashier_email text not null,
+  payment_method text not null check (payment_method in ('Efectivo', 'Yape', 'Plin')),
+  subtotal numeric(10, 2) not null check (subtotal >= 0),
+  total numeric(10, 2) not null check (total >= 0),
+  paid_amount numeric(10, 2) not null check (paid_amount >= 0),
+  change_due numeric(10, 2) not null default 0 check (change_due >= 0),
+  item_count integer not null default 0 check (item_count >= 0),
+  lines jsonb not null default '[]'::jsonb,
+  sold_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists pos_receipts_store_sold_idx
+on public.pos_receipts(store_id, sold_at desc);
+
+alter table public.pos_receipts enable row level security;
+grant select, insert on public.pos_receipts to authenticated;
+
+drop policy if exists "POS receipts are readable by finance admins" on public.pos_receipts;
+create policy "POS receipts are readable by finance admins"
+on public.pos_receipts for select
+to authenticated
+using (public.has_admin_permission('orders.read') or public.has_admin_permission('cash.manage') or public.has_admin_permission('reports.view'));
+
+drop policy if exists "POS sellers can insert receipts" on public.pos_receipts;
+create policy "POS sellers can insert receipts"
+on public.pos_receipts for insert
+to authenticated
+with check (public.has_admin_permission('pos.sell'));
+
+create table if not exists public.report_snapshots (
+  id text primary key,
+  store_id text not null default 'main' references public.stores(id) on update cascade,
+  period text not null check (period in ('daily', 'weekly')),
+  period_start date not null,
+  period_end date not null,
+  generated_at timestamptz not null default now(),
+  metrics jsonb not null default '{}'::jsonb,
+  source_counts jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists report_snapshots_store_period_idx
+on public.report_snapshots(store_id, period, period_start desc);
+
+alter table public.report_snapshots enable row level security;
+grant select, insert on public.report_snapshots to authenticated;
+
+drop policy if exists "Report snapshots are readable by report admins" on public.report_snapshots;
+create policy "Report snapshots are readable by report admins"
+on public.report_snapshots for select
+to authenticated
+using (public.has_admin_permission('reports.view') or public.has_admin_permission('cash.manage'));
+
+drop policy if exists "Report admins can create snapshots" on public.report_snapshots;
+create policy "Report admins can create snapshots"
+on public.report_snapshots for insert
+to authenticated
+with check (public.has_admin_permission('reports.view') or public.has_admin_permission('cash.manage'));
+
+do $$
+declare
+  table_name text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach table_name in array array[
+      'admin_presence',
+      'admin_record_locks',
+      'admin_remote_config',
+      'pos_receipts',
+      'report_snapshots'
+    ]
+    loop
+      if to_regclass(format('public.%I', table_name)) is not null
+         and not exists (
+           select 1
+           from pg_publication_tables
+           where pubname = 'supabase_realtime'
+             and schemaname = 'public'
+             and tablename = table_name
+         ) then
+        execute format('alter publication supabase_realtime add table public.%I', table_name);
+      end if;
+    end loop;
+  end if;
+end $$;
+
 insert into public.schema_migrations (version, name, source)
 values
   ('001', 'catalog_security', 'bootstrap'),
@@ -3252,6 +4433,22 @@ values
   ('030', 'operational_health_runs_and_deadman', 'bootstrap'),
   ('031', 'marketing_campaign_settings', 'bootstrap'),
   ('032', 'operating_expenses_accounting', 'bootstrap'),
-  ('033', 'fine_grained_admin_security', 'bootstrap')
+  ('033', 'fine_grained_admin_security', 'bootstrap'),
+  ('034', 'multi_store_and_digital_payment_ledger', 'bootstrap'),
+  ('035', 'product_archive_metadata', 'bootstrap'),
+  ('036', 'approval_requests_product_images_and_returns_workflow', 'bootstrap'),
+  ('037', 'order_claims_approval_rpc_and_product_image_hygiene', 'bootstrap'),
+  ('038', 'realtime_permissions_ledger_cash_inventory_lots', 'bootstrap'),
+  ('039', 'presence_locks_pos_config_snapshots', 'bootstrap'),
+  ('040', 'admin_rpc_indexes_immutable_audit_snapshots', 'bootstrap'),
+  ('041', 'admin_platform_flags_observability_inbox_warehouse_stores', 'bootstrap'),
+  ('042', 'admin_entity_timeline_conflicts_commands_bulk_undo_sla', 'bootstrap'),
+  ('043', 'admin_rules_catalog_picking_bank_purchase_customer_profit', 'bootstrap'),
+  ('044', 'admin_growth_intelligence_snapshots', 'bootstrap'),
+  ('045', 'admin_optimization_snapshots', 'bootstrap'),
+  ('046', 'owner_copilot_snapshots', 'bootstrap'),
+  ('047', 'admin_reliability_training', 'bootstrap'),
+  ('048', 'admin_governance_controls', 'bootstrap'),
+  ('049', 'admin_financial_control', 'bootstrap')
 on conflict (version) do update
 set name = excluded.name;

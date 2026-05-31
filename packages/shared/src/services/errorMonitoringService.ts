@@ -11,7 +11,7 @@ import { isSupabaseConfigured, loadSupabaseSession, supabaseFetch } from './supa
 
 const APP_ERROR_EVENTS_STORAGE_KEY = '@appmayda/app-error-events';
 const MAX_APP_ERROR_EVENTS = 120;
-export { APPMAYDA_APP_VERSION, summarizeAppErrorEvents } from '../utils/errorMonitoring';
+export { APPMAYDA_APP_VERSION, createErrorBoundaryMetadata, summarizeAppErrorEvents } from '../utils/errorMonitoring';
 export type { AppErrorEvent, AppErrorMetadataValue, AppErrorSeverity, AppErrorSurface };
 
 export type RecordAppErrorEventInput = {

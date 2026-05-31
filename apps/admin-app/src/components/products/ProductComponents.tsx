@@ -18,9 +18,11 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Archive,
+  ArchiveRestore,
+  ImagePlus,
   PackagePlus,
   Plus,
-  Trash2,
 } from 'lucide-react-native';
 
 import type { Category, Product } from '@appmayda/shared/admin';
@@ -63,7 +65,7 @@ export function ProductCsvPanel({
       </View>
       <TextInput
         multiline
-        placeholder="Pega CSV con encabezados: id,name,description,price,stock,minStock,categoryId,imageUrl,unit,tag,active,cost,oldPrice"
+        placeholder="Pega CSV con encabezados: id,name,description,price,stock,minStock,categoryId,imageUrl,unit,tag,active,barcode,cost,oldPrice"
         placeholderTextColor="#94a3b8"
         style={styles.csvInput}
         value={value}
@@ -128,6 +130,7 @@ export function ProductAdminCard({
   onEdit,
   onIncrease,
   onRemove,
+  onRestore,
   onRestock,
   onOpenHistory,
   onToggleSelected,
@@ -143,15 +146,19 @@ export function ProductAdminCard({
   onEdit: () => void;
   onIncrease: () => void;
   onRemove: () => void;
+  onRestore: () => void;
   onRestock: () => void;
   onOpenHistory: () => void;
   onToggleSelected: () => void;
   onToggleActive: () => void;
   selected: boolean;
 }) {
+  const isArchived = Boolean(product.archivedAt);
   const minStock = product.minStock ?? 5;
   const inventoryRisk = getInventoryRisk(product);
-  const stockLabel = !product.active
+  const stockLabel = isArchived
+    ? 'Archivado'
+    : !product.active
     ? 'Pausado'
     : product.stock === 0
       ? 'Sin stock'
@@ -161,13 +168,17 @@ export function ProductAdminCard({
           ? 'Stock bajo'
           : 'Disponible';
   const stockPillStyle =
-    product.stock === 0
+    isArchived
+      ? styles.stockPillWarning
+      : product.stock === 0
       ? styles.stockPillDanger
       : product.stock <= minStock || inventoryRisk.level === 'risk' || !product.active
         ? styles.stockPillWarning
         : styles.stockPillOk;
   const stockTextStyle =
-    product.stock === 0
+    isArchived
+      ? styles.stockPillTextWarning
+      : product.stock === 0
       ? styles.stockPillTextDanger
       : product.stock <= minStock || inventoryRisk.level === 'risk' || !product.active
         ? styles.stockPillTextWarning
@@ -186,10 +197,10 @@ export function ProductAdminCard({
               {product.name}
             </Text>
           </Pressable>
-          <View style={[styles.activePill, !product.active && styles.inactivePill]}>
-            {product.active ? <Eye color="#0f766e" size={13} /> : <EyeOff color="#64748b" size={13} />}
-            <Text style={[styles.activePillText, !product.active && styles.inactivePillText]}>
-              {product.active ? 'Activo' : 'Pausado'}
+          <View style={[styles.activePill, (!product.active || isArchived) && styles.inactivePill]}>
+            {isArchived ? <Archive color="#64748b" size={13} /> : product.active ? <Eye color="#0f766e" size={13} /> : <EyeOff color="#64748b" size={13} />}
+            <Text style={[styles.activePillText, (!product.active || isArchived) && styles.inactivePillText]}>
+              {isArchived ? 'Archivado' : product.active ? 'Activo' : 'Pausado'}
             </Text>
           </View>
         </View>
@@ -197,6 +208,11 @@ export function ProductAdminCard({
         <Text numberOfLines={2} style={styles.productDescription}>
           {product.description}
         </Text>
+        {isArchived ? (
+          <Text numberOfLines={2} style={styles.productDescription}>
+            Archivado por {product.archivedBy ?? 'admin'}{product.archiveReason ? ` · ${product.archiveReason}` : ''}
+          </Text>
+        ) : null}
 
         <View style={styles.productBadgesRow}>
           <View style={[styles.stockPill, stockPillStyle]}>
@@ -205,6 +221,11 @@ export function ProductAdminCard({
           <Text numberOfLines={1} style={styles.categoryLabel}>
             {categoryName} · min. {minStock}{inventoryRisk.level === 'risk' ? ` · riesgo <= ${inventoryRisk.riskThreshold}` : ''}
           </Text>
+          {product.barcode ? (
+            <Text numberOfLines={1} style={styles.categoryLabel}>
+              Codigo {product.barcode}
+            </Text>
+          ) : null}
         </View>
 
         <View style={styles.productMetaRow}>
@@ -214,7 +235,7 @@ export function ProductAdminCard({
               {product.cost ? `costo ${formatCurrency(product.cost)}` : `por ${product.unit}`}
             </Text>
           </View>
-          {canEditStock ? (
+          {canEditStock && !isArchived ? (
             <View style={styles.stockControl}>
               <Pressable style={styles.stockButton} onPress={onDecrease}>
                 <Text style={styles.stockButtonText}>-</Text>
@@ -234,13 +255,18 @@ export function ProductAdminCard({
             <Edit3 color="#0f172a" size={15} />
             <Text style={styles.secondaryActionText}>Editar</Text>
           </Pressable>
-          {canToggleActive ? (
+          {isArchived && canDelete ? (
+            <Pressable style={styles.secondaryAction} onPress={onRestore}>
+              <ArchiveRestore color="#0f172a" size={15} />
+              <Text style={styles.secondaryActionText}>Restaurar</Text>
+            </Pressable>
+          ) : canToggleActive ? (
             <Pressable style={styles.secondaryAction} onPress={onToggleActive}>
               {product.active ? <EyeOff color="#0f172a" size={15} /> : <Eye color="#0f172a" size={15} />}
               <Text style={styles.secondaryActionText}>{product.active ? 'Pausar venta' : 'Reactivar'}</Text>
             </Pressable>
           ) : null}
-          {canEditStock ? (
+          {canEditStock && !isArchived ? (
             <Pressable style={styles.secondaryAction} onPress={onRestock}>
               <PackagePlus color="#0f172a" size={15} />
               <Text style={styles.secondaryActionText}>Entrada +10</Text>
@@ -250,10 +276,10 @@ export function ProductAdminCard({
             <Boxes color="#0f172a" size={15} />
             <Text style={styles.secondaryActionText}>Historial</Text>
           </Pressable>
-          {canDelete ? (
+          {canDelete && !isArchived ? (
             <Pressable style={styles.dangerAction} onPress={onRemove}>
-              <Trash2 color="#b42318" size={15} />
-              <Text style={styles.dangerActionText}>Eliminar</Text>
+              <Archive color="#b42318" size={15} />
+              <Text style={styles.dangerActionText}>Archivar</Text>
             </Pressable>
           ) : null}
         </View>
@@ -268,8 +294,12 @@ export function ProductModal({
   canEditVisibility,
   categories,
   draft,
+  isUploadingImage,
+  lockWarning,
+  locked,
   onChange,
   onClose,
+  onPickImage,
   onSave,
 }: {
   canEditPrice: boolean;
@@ -277,8 +307,12 @@ export function ProductModal({
   canEditVisibility: boolean;
   categories: Category[];
   draft: ProductDraft | null;
+  isUploadingImage?: boolean;
+  lockWarning?: string | null;
+  locked?: boolean;
   onChange: (field: keyof ProductDraft, value: string | boolean) => void;
   onClose: () => void;
+  onPickImage: () => void;
   onSave: () => void;
 }) {
   return (
@@ -300,6 +334,14 @@ export function ProductModal({
                     <Text style={styles.modalCloseText}>Cerrar</Text>
                   </Pressable>
                 </View>
+                {lockWarning ? (
+                  <View style={styles.diagnosticsLine}>
+                    <View style={styles.diagnosticsCopy}>
+                      <Text style={styles.diagnosticsEntity}>Edicion en vivo</Text>
+                      <Text style={styles.diagnosticsError}>{lockWarning}</Text>
+                    </View>
+                  </View>
+                ) : null}
 
                 <ScrollView showsVerticalScrollIndicator={false}>
                   <AdminField label="Nombre" value={draft.name} onChangeText={(value) => onChange('name', value)} />
@@ -350,12 +392,36 @@ export function ProductModal({
                   </View>
                   <View style={styles.twoColumns}>
                     <AdminField label="Unidad" value={draft.unit} onChangeText={(value) => onChange('unit', value)} />
+                    <AdminField
+                      keyboardType="number-pad"
+                      label="Codigo de barras"
+                      value={draft.barcode}
+                      onChangeText={(value) => onChange('barcode', value)}
+                    />
                   </View>
                   <AdminField
                     label="URL de imagen"
                     value={draft.imageUrl}
                     onChangeText={(value) => onChange('imageUrl', value)}
                   />
+                  <View style={styles.productActions}>
+                    {draft.imageUrl.trim() ? (
+                      <Image
+                        source={{ uri: optimizeProductImageUrl(draft.imageUrl, 420) }}
+                        style={styles.productImage as ImageStyle}
+                      />
+                    ) : null}
+                    <Pressable
+                      disabled={isUploadingImage}
+                      style={[styles.secondaryAction, isUploadingImage && styles.secondaryActionDisabled]}
+                      onPress={onPickImage}
+                    >
+                      <ImagePlus color="#0f172a" size={15} />
+                      <Text style={styles.secondaryActionText}>
+                        {isUploadingImage ? 'Subiendo...' : 'Subir imagen'}
+                      </Text>
+                    </Pressable>
+                  </View>
                   <AdminField label="Etiqueta" value={draft.tag} onChangeText={(value) => onChange('tag', value)} />
 
                   <Text style={styles.fieldLabel}>Categoria</Text>
@@ -402,7 +468,11 @@ export function ProductModal({
                   </Pressable>
                 </ScrollView>
 
-                <Pressable style={styles.primaryButton} onPress={onSave}>
+                <Pressable
+                  disabled={locked}
+                  style={[styles.primaryButton, locked && styles.primaryButtonDisabled]}
+                  onPress={onSave}
+                >
                   <Plus color="#ffffff" size={18} strokeWidth={2.7} />
                   <Text style={styles.primaryButtonText}>Guardar producto</Text>
                 </Pressable>

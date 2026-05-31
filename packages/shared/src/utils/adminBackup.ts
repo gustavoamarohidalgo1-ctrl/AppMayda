@@ -72,9 +72,22 @@ export type AdminBackupRecoveryDrillDatasetReport = {
   willUpdate: number;
 };
 
+export type AdminBackupCriticalDataset = 'cash' | 'customers' | 'orders' | 'payments' | 'products' | 'stock';
+
+export type AdminBackupRecoveryReadinessLine = {
+  backupCount: number;
+  dataset: AdminBackupCriticalDataset;
+  label: string;
+  minimumCount: number;
+  ready: boolean;
+};
+
+export type AdminBackupRecoveryMinimums = Partial<Record<AdminBackupCriticalDataset, number>>;
+
 export type AdminBackupRecoveryDrillReport = {
   canRestore: boolean;
   checkedAt: string;
+  criticalReadiness: AdminBackupRecoveryReadinessLine[];
   datasets: AdminBackupRecoveryDrillDatasetReport[];
   errors: AdminBackupRecoveryDrillIssue[];
   payloadCreatedAt?: string;
@@ -397,10 +410,62 @@ const addRecoveryIssue = (
   issues.push({ dataset, message, severity });
 };
 
+const criticalDatasetLabels: Record<AdminBackupCriticalDataset, string> = {
+  cash: 'caja',
+  customers: 'clientes',
+  orders: 'pedidos',
+  payments: 'pagos',
+  products: 'productos',
+  stock: 'stock',
+};
+
+const countCriticalDataset = (payload: AdminBackupPayload, dataset: AdminBackupCriticalDataset) => {
+  if (dataset === 'cash') {
+    return payload.cashClosures.length;
+  }
+
+  if (dataset === 'customers') {
+    return Object.keys(payload.customerProfiles).length;
+  }
+
+  if (dataset === 'orders') {
+    return payload.orders.length;
+  }
+
+  if (dataset === 'payments') {
+    return payload.orders.filter((order) => order.paymentMethod && order.paymentStatus).length +
+      payload.cashClosures.reduce((count, closure) => count + closure.payments.length, 0);
+  }
+
+  if (dataset === 'products') {
+    return payload.products.length;
+  }
+
+  return payload.stockMovements.length;
+};
+
+const buildCriticalReadiness = (
+  payload: AdminBackupPayload,
+  minimums: AdminBackupRecoveryMinimums = {},
+): AdminBackupRecoveryReadinessLine[] =>
+  (Object.keys(criticalDatasetLabels) as AdminBackupCriticalDataset[]).map((dataset) => {
+    const backupCount = countCriticalDataset(payload, dataset);
+    const minimumCount = minimums[dataset] ?? 0;
+
+    return {
+      backupCount,
+      dataset,
+      label: criticalDatasetLabels[dataset],
+      minimumCount,
+      ready: backupCount >= minimumCount,
+    };
+  });
+
 export const runAdminBackupRecoveryDrill = ({
   backup,
   checkedAt = new Date().toISOString(),
   currentState = {},
+  minimumCriticalCounts = {},
 }: {
   backup: unknown;
   checkedAt?: string;
@@ -410,6 +475,7 @@ export const runAdminBackupRecoveryDrill = ({
       'auditEvents' | 'cashClosures' | 'categories' | 'customerProfiles' | 'orders' | 'products' | 'stockMovements'
     >
   >;
+  minimumCriticalCounts?: AdminBackupRecoveryMinimums;
 }): AdminBackupRecoveryDrillReport => {
   const declaredSummary = isRecord(backup) && isRecord(backup.summary) ? backup.summary : null;
   const validation = validateAdminBackupPayload(backup);
@@ -422,6 +488,7 @@ export const runAdminBackupRecoveryDrill = ({
     return {
       canRestore: false,
       checkedAt,
+      criticalReadiness: [],
       datasets: [],
       errors,
       summary: validation.summary ?? createEmptySummary(),
@@ -433,6 +500,7 @@ export const runAdminBackupRecoveryDrill = ({
   const catalogPreview = createCatalogRestorePreview(payload, currentState.products ?? []);
   const summaryFromPayload = createSummary(payload);
   const payloadProductIds = new Set(payload.products.map((product) => product.id));
+  const criticalReadiness = buildCriticalReadiness(payload, minimumCriticalCounts);
   const datasets: AdminBackupRecoveryDrillDatasetReport[] = [
     createDatasetReport('products', payload.products.length, currentState.products?.length ?? 0, {
       willCreate: catalogPreview.createdProducts,
@@ -513,9 +581,21 @@ export const runAdminBackupRecoveryDrill = ({
     }
   });
 
+  criticalReadiness.forEach((line) => {
+    if (!line.ready) {
+      addRecoveryIssue(
+        errors,
+        'backup',
+        `Dataset critico ${line.label}: requiere ${line.minimumCount}, respaldo contiene ${line.backupCount}.`,
+        'error',
+      );
+    }
+  });
+
   return {
     canRestore: errors.length === 0,
     checkedAt,
+    criticalReadiness,
     datasets,
     errors,
     payloadCreatedAt: payload.createdAt,

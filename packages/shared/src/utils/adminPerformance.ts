@@ -8,7 +8,7 @@ export const ADMIN_ORDER_PAGE_SIZE = 10;
 export const ADMIN_ORDER_DELAY_MINUTES = 45;
 export const ADMIN_READY_DELAY_MINUTES = 20;
 
-export type AdminProductFilter = 'all' | 'active' | 'low' | 'risk' | 'hidden';
+export type AdminProductFilter = 'all' | 'active' | 'archived' | 'low' | 'risk' | 'hidden';
 export type AdminProductSort = 'sales' | 'stockAsc' | 'stockDesc' | 'priceAsc' | 'priceDesc';
 export type AdminOrderFilter = 'all' | 'active' | 'historical' | 'delayed' | OrderStatus;
 export type AdminOrderDateFilter = 'all' | 'today' | 'week';
@@ -42,6 +42,9 @@ export type AdminProductSearchRecord = {
   product: Product;
   searchText: string;
 };
+
+export const isProductArchived = (product: Pick<Product, 'archivedAt'>) =>
+  Boolean(product.archivedAt);
 
 export type AdminOrderSearchRecord<Order extends AdminListOrder = AdminListOrder> = {
   createdAtTime: number;
@@ -222,6 +225,8 @@ export const indexAdminProducts = (products: Product[]): AdminProductSearchRecor
       product.name,
       product.description,
       product.categoryId,
+      product.archiveReason ?? '',
+      product.archivedBy ?? '',
       product.tag ?? '',
       product.unit,
     ].join(' ')),
@@ -245,12 +250,14 @@ export const filterIndexedAdminProducts = (
   const filteredProducts = records
     .filter(({ product, searchText }) => {
       const matchesCategory = categoryId === 'all' || product.categoryId === categoryId;
+      const isArchived = isProductArchived(product);
       const matchesFilter =
-        filter === 'all' ||
-        (filter === 'active' && product.active) ||
-        (filter === 'low' && product.stock <= (product.minStock ?? 5)) ||
-        (filter === 'risk' && product.active && getInventoryRisk(product).level !== 'ok') ||
-        (filter === 'hidden' && !product.active);
+        (filter === 'all' && !isArchived) ||
+        (filter === 'active' && product.active && !isArchived) ||
+        (filter === 'archived' && isArchived) ||
+        (filter === 'low' && product.active && !isArchived && product.stock <= (product.minStock ?? 5)) ||
+        (filter === 'risk' && product.active && !isArchived && getInventoryRisk(product).level !== 'ok') ||
+        (filter === 'hidden' && !product.active && !isArchived);
 
       return matchesCategory && matchesFilter && (!query || searchText.includes(query));
     })
@@ -414,11 +421,13 @@ export const buildAdminDashboardStats = <Order extends AdminListOrder>({
   let closedOrders = 0;
 
   products.forEach((product) => {
-    if (product.active) {
+    const isArchived = isProductArchived(product);
+
+    if (product.active && !isArchived) {
       stats.activeProducts += 1;
     }
 
-    if (product.stock <= (product.minStock ?? 5)) {
+    if (!isArchived && product.stock <= (product.minStock ?? 5)) {
       stats.lowStock += 1;
     }
   });

@@ -12,6 +12,7 @@ const corsHeaders = {
 
 type UploadRequest = {
   fileName?: string | null;
+  idempotencyKey?: string | null;
   mimeType?: string | null;
   orderId?: string | null;
   phone?: string | null;
@@ -37,6 +38,9 @@ const jsonResponse = (status: number, payload: Record<string, unknown>) =>
 const normalizePhone = (value?: string | null) => String(value ?? '').replace(/\D/g, '');
 
 const getSafeOrderPath = (orderId: string) => orderId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80);
+
+const getSafeIdempotencyKey = (value?: string | null) =>
+  String(value ?? '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80);
 
 const getExtension = (fileName?: string | null, mimeType?: string | null) => {
   const fileExtension = fileName?.split('.').pop()?.trim().toLowerCase();
@@ -76,6 +80,43 @@ const getRateLimitSubject = (request: Request, fallbackPhone: string) =>
   request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
   fallbackPhone ||
   'anonymous';
+
+const getPaymentProofObjectPath = ({
+  extension,
+  idempotencyKey,
+  orderId,
+}: {
+  extension: string;
+  idempotencyKey?: string | null;
+  orderId: string;
+}) => {
+  const safeKey = getSafeIdempotencyKey(idempotencyKey);
+  const objectName = safeKey || `${Date.now().toString(36)}-${crypto.randomUUID()}`;
+
+  return `${getSafeOrderPath(orderId)}/${objectName}.${extension}`;
+};
+
+const findStorageObject = async (
+  adminClient: ReturnType<typeof createClient>,
+  objectPath: string,
+) => {
+  const lastSlashIndex = objectPath.lastIndexOf('/');
+  const folder = lastSlashIndex >= 0 ? objectPath.slice(0, lastSlashIndex) : '';
+  const objectName = lastSlashIndex >= 0 ? objectPath.slice(lastSlashIndex + 1) : objectPath;
+  const { data, error } = await adminClient
+    .storage
+    .from(PAYMENT_PROOF_BUCKET)
+    .list(folder, {
+      limit: 100,
+      search: objectName,
+    });
+
+  if (error) {
+    return false;
+  }
+
+  return data?.some((object) => object.name === objectName) ?? false;
+};
 
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') {
@@ -151,12 +192,43 @@ Deno.serve(async (request) => {
     return jsonResponse(409, { error: 'payment_proof_not_required' });
   }
 
+  const extension = getExtension(payload.fileName, mimeType);
+  const idempotencyKey = getSafeIdempotencyKey(payload.idempotencyKey);
+  const objectPath = getPaymentProofObjectPath({
+    extension,
+    idempotencyKey,
+    orderId: order.id,
+  });
+  const path = `${PAYMENT_PROOF_BUCKET}/${objectPath}`;
+
   if (order.payment_proof_image_url) {
+    if (idempotencyKey && order.payment_proof_image_url === objectPath) {
+      return jsonResponse(200, {
+        alreadyAttached: true,
+        bucket: PAYMENT_PROOF_BUCKET,
+        contentType: mimeType,
+        expiresInSeconds: 0,
+        idempotencyKey,
+        objectPath,
+        path,
+      });
+    }
+
     return jsonResponse(409, { error: 'payment_proof_already_attached' });
   }
 
-  const extension = getExtension(payload.fileName, mimeType);
-  const objectPath = `${getSafeOrderPath(order.id)}/${Date.now().toString(36)}-${crypto.randomUUID()}.${extension}`;
+  if (idempotencyKey && await findStorageObject(adminClient, objectPath)) {
+    return jsonResponse(200, {
+      alreadyUploaded: true,
+      bucket: PAYMENT_PROOF_BUCKET,
+      contentType: mimeType,
+      expiresInSeconds: 0,
+      idempotencyKey,
+      objectPath,
+      path,
+    });
+  }
+
   const { data: signedUpload, error: signedUploadError } = await adminClient
     .storage
     .from(PAYMENT_PROOF_BUCKET)
@@ -170,6 +242,7 @@ Deno.serve(async (request) => {
     bucket: PAYMENT_PROOF_BUCKET,
     contentType: mimeType,
     expiresInSeconds: 2 * 60 * 60,
+    idempotencyKey: idempotencyKey || undefined,
     objectPath,
     path: signedUpload.path,
     signedUrl: signedUpload.signedUrl,

@@ -7,8 +7,13 @@ import type {
   AdminOrderPaymentHistoryEvent,
   AdminOrderStatusHistoryEvent,
   AuditEvent,
+  OrderClaim,
+  OrderPreparationRecord,
+  PaymentReconciliationIssue,
+  ReturnsRefundsReport,
   StockMovement,
 } from '@appmayda/shared/admin';
+import { getOrderClaimReasonLabel, getOrderClaimStatusLabel } from '@appmayda/shared/admin';
 import { styles } from '../../styles/adminStyles';
 import type { OrderTimelineEvent } from '../../types/admin';
 import { formatOrderDate, formatOrderTime, orderStatusMeta, paymentStatusMeta } from './orderPresentation';
@@ -103,18 +108,59 @@ const summarizeOrderStockItems = (order: AdminOrder) => {
   return `${totalQuantity} unidades comprometidas: ${itemSummary}${extraItems}`;
 };
 
+type ReturnRefundLine = ReturnsRefundsReport['lines'][number];
+
+const getClaimTimelineTone = (claim: OrderClaim): OrderTimelineEvent['tone'] => {
+  if (claim.status === 'resolved') {
+    return 'green';
+  }
+
+  if (claim.status === 'rejected') {
+    return 'slate';
+  }
+
+  return claim.status === 'open' ? 'red' : 'yellow';
+};
+
+const getPaymentIssueTone = (issue: PaymentReconciliationIssue): OrderTimelineEvent['tone'] =>
+  issue.severity === 'high' ? 'red' : issue.severity === 'medium' ? 'yellow' : 'slate';
+
+const summarizePreparation = (preparation: OrderPreparationRecord) => {
+  const lines = preparation.checklist.productLines ?? [];
+  const missingQuantity = lines.reduce((total, line) => total + Math.max(0, line.missingQuantity), 0);
+  const substitutionCount = lines.filter((line) => line.substitutedWith).length;
+  const evidence = [preparation.photoUri ? 'foto' : '', preparation.deliveryEvidenceUri ? 'entrega' : '']
+    .filter(Boolean)
+    .join(' + ');
+
+  return [
+    `${preparation.preparedBy} preparo el pedido`,
+    missingQuantity > 0 ? `${missingQuantity} unidades faltantes` : 'productos confirmados',
+    substitutionCount > 0 ? `${substitutionCount} sustitucion(es)` : '',
+    evidence ? `evidencia: ${evidence}` : '',
+  ].filter(Boolean).join(' · ');
+};
+
 export const buildOrderTimelineEvents = ({
   auditEvents,
+  claims = [],
   courierHistory,
   order,
   paymentHistory,
+  paymentReconciliationIssues = [],
+  preparation,
+  returnsRefundLines = [],
   statusHistory,
   stockMovements,
 }: {
   auditEvents: AuditEvent[];
+  claims?: OrderClaim[];
   courierHistory: AdminOrderCourierHistoryEvent[];
   order: AdminOrder;
   paymentHistory: AdminOrderPaymentHistoryEvent[];
+  paymentReconciliationIssues?: PaymentReconciliationIssue[];
+  preparation?: OrderPreparationRecord;
+  returnsRefundLines?: ReturnRefundLine[];
   statusHistory: AdminOrderStatusHistoryEvent[];
   stockMovements: StockMovement[];
 }): OrderTimelineEvent[] => {
@@ -175,6 +221,80 @@ export const buildOrderTimelineEvents = ({
             : event.nextPaymentStatus === 'refunded'
               ? 'blue'
               : 'yellow',
+    });
+  });
+
+  if (order.paymentProofSubmittedAt || order.paymentOperationNumber || order.paymentProofImageUrl) {
+    events.push({
+      at: order.paymentProofSubmittedAt ?? order.createdAt,
+      detail: `${order.paymentMethod} · operacion ${order.paymentOperationNumber ?? 'sin numero'} · comprobante ${
+        order.paymentProofImageUrl ? 'adjunto' : 'sin imagen'
+      }.`,
+      id: `payment-proof-${order.id}`,
+      kind: 'payment',
+      title: 'Comprobante recibido',
+      tone: order.paymentStatus === 'verified' ? 'green' : order.paymentStatus === 'rejected' ? 'red' : 'yellow',
+    });
+  }
+
+  paymentReconciliationIssues.forEach((issue) => {
+    events.push({
+      at: order.paymentProofSubmittedAt ?? order.createdAt,
+      detail: `${issue.detail} · sugerido: ${paymentStatusMeta[issue.recommendedStatus]?.label ?? issue.recommendedStatus}.`,
+      id: `payment-issue-${issue.id}`,
+      kind: 'payment',
+      title: 'Auditoria de pago',
+      tone: getPaymentIssueTone(issue),
+    });
+  });
+
+  if (preparation) {
+    events.push({
+      at: preparation.updatedAt,
+      detail: summarizePreparation(preparation),
+      id: `preparation-${preparation.id}`,
+      kind: 'stock',
+      title: 'Preparacion',
+      tone: (preparation.checklist.productLines ?? []).some((line) => line.missingQuantity > 0) ? 'yellow' : 'green',
+    });
+
+    if (preparation.deliveryEvidenceAt || preparation.deliveryEvidenceUri) {
+      events.push({
+        at: preparation.deliveryEvidenceAt ?? preparation.updatedAt,
+        detail: preparation.deliveryEvidenceUri ? 'Evidencia de entrega adjunta.' : 'Entrega marcada con evidencia operativa.',
+        id: `delivery-evidence-${preparation.id}`,
+        kind: 'courier',
+        title: 'Evidencia de entrega',
+        tone: 'green',
+      });
+    }
+  }
+
+  const claimsById = new Map(claims.map((claim) => [claim.id, claim]));
+
+  claims.forEach((claim) => {
+    events.push({
+      at: claim.resolvedAt ?? claim.updatedAt ?? claim.createdAt,
+      detail: `${getOrderClaimReasonLabel(claim.reason)} · ${getOrderClaimStatusLabel(claim.status)} · ${
+        claim.note ?? claim.impact.summary
+      }`,
+      id: `claim-${claim.id}`,
+      kind: 'audit',
+      title: 'Reclamo',
+      tone: getClaimTimelineTone(claim),
+    });
+  });
+
+  returnsRefundLines.forEach((line) => {
+    const claim = claimsById.get(line.claimId);
+
+    events.push({
+      at: claim?.resolvedAt ?? claim?.updatedAt ?? claim?.createdAt ?? order.createdAt,
+      detail: `${line.statusLabel} · ${line.paymentAction} · ${line.stockAction} · ${line.nextAction}`,
+      id: `return-refund-${line.claimId}`,
+      kind: 'audit',
+      title: 'Devolucion o reembolso',
+      tone: line.risk === 'high' ? 'red' : line.risk === 'medium' ? 'yellow' : 'green',
     });
   });
 
@@ -241,7 +361,7 @@ export const buildOrderTimelineEvents = ({
 };
 
 export function OrderTimelinePanel({ events }: { events: OrderTimelineEvent[] }) {
-  const visibleEvents = events.slice(0, 6);
+  const visibleEvents = events;
 
   return (
     <View style={styles.orderStatusHistoryPanel}>

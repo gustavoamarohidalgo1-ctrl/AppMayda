@@ -6,13 +6,13 @@ import { loadOutboxEntries, saveOutboxEntries } from './outboxService';
 import { appendSyncEvent } from './syncCenterService';
 
 const resolutionMessages: Record<OutboxConflictResolution, string> = {
-  discard: 'Conflicto descartado del outbox.',
-  manual: 'Conflicto marcado para resolucion manual.',
-  retry: 'Conflicto reprogramado para reintento inmediato.',
+  discard: 'Accion descartada del outbox.',
+  manual: 'Accion marcada para resolucion manual.',
+  retry: 'Accion reprogramada para reintento inmediato.',
   use_local: 'Conflicto resuelto usando la version local.',
 };
 
-export const resolveOutboxConflictEntry = async (
+export const resolveOutboxEntry = async (
   entryId: string,
   resolution: OutboxConflictResolution,
 ) => {
@@ -34,3 +34,5 @@ export const resolveOutboxConflictEntry = async (
 
   return nextEntries;
 };
+
+export const resolveOutboxConflictEntry = resolveOutboxEntry;

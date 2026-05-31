@@ -1,5 +1,6 @@
 import { DEFAULT_DELIVERY_ZONE_ID } from '../config/business';
 import type { CheckoutForm, DeliveryMethod, PaymentMethod, PaymentStatus } from '../types/shop';
+import { normalizeStoreId } from './multiStore';
 import { deriveInitialPaymentStatus } from './paymentStatus';
 import { getPaymentProofStoragePath } from './paymentProof';
 
@@ -20,10 +21,12 @@ export type CustomerOrderPayloadSource = {
   paymentProofImageUrl?: string;
   paymentProofSubmittedAt?: string;
   paymentStatus?: PaymentStatus;
+  storeId?: string;
 };
 
 export const createCustomerOrderRpcInput = (order: CustomerOrderPayloadSource) => ({
   id: order.id,
+  store_id: normalizeStoreId(order.storeId),
   customer_name: order.customer.name,
   customer_phone: order.customer.phone,
   customer_address: order.customer.address,

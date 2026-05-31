@@ -4,6 +4,7 @@ import {
   markOutboxAttemptStarted,
   markOutboxAttemptSynced,
   markOutboxConflict,
+  markOutboxRetryNow,
   shouldReplaceOutboxEntry,
   sortOutboxEntriesForAttempt,
   summarizeOutboxEntries,
@@ -97,6 +98,38 @@ export const markOutboxEntryConflict = async (entryId: string, conflictReason: s
   );
 
   await saveOutboxEntries(nextEntries);
+  return nextEntries;
+};
+
+export const retryFailedOutboxEntriesNow = async () => {
+  const currentEntries = await loadOutboxEntries();
+  const nextEntries = currentEntries.map((entry) =>
+    entry.status === 'failed' ? markOutboxRetryNow(entry) : entry,
+  );
+
+  if (JSON.stringify(nextEntries) !== JSON.stringify(currentEntries)) {
+    await saveOutboxEntries(nextEntries);
+  }
+
+  return nextEntries;
+};
+
+export const removeOutboxEntriesForEntityAction = async ({
+  actionType,
+  entityId,
+}: {
+  actionType: OutboxActionType;
+  entityId: string;
+}) => {
+  const currentEntries = await loadOutboxEntries();
+  const nextEntries = currentEntries.filter(
+    (entry) => entry.actionType !== actionType || entry.entityId !== entityId,
+  );
+
+  if (nextEntries.length !== currentEntries.length) {
+    await saveOutboxEntries(nextEntries);
+  }
+
   return nextEntries;
 };
 

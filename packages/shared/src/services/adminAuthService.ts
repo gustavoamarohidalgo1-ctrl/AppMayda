@@ -15,6 +15,7 @@ import {
   createAdminSessionMetadata,
   getAdminSessionExpiryStatus,
 } from '../utils/adminOperationalSecurity';
+import { normalizeStoreId } from '../utils/multiStore';
 import { parseJsonValue } from '../utils/storageJson';
 
 const ADMIN_LOCAL_SESSION_KEY = '@appmayda/admin-local-session';
@@ -35,6 +36,7 @@ export type AdminSession = {
   mode: 'local' | 'supabase';
   role: AdminRole;
   sessionId?: string;
+  storeId?: string;
 };
 
 export type AdminRole = 'accountant' | 'cashier' | 'courier' | 'owner' | 'seller';
@@ -42,6 +44,7 @@ export type AdminRole = 'accountant' | 'cashier' | 'courier' | 'owner' | 'seller
 type SupabaseAdminUser = {
   email: string;
   role: AdminRole | null;
+  store_id?: string | null;
 };
 
 export const shouldUseSupabaseAdminAuth = () => isSupabaseConfigured();
@@ -94,6 +97,7 @@ const normalizeLocalAdminSession = async (parsedSession: Partial<AdminSession>) 
     email: parsedSession.email ?? 'Modo local',
     mode: 'local',
     role: parsedSession.role ?? 'owner',
+    storeId: normalizeStoreId(parsedSession.storeId),
   };
 
   if (getAdminSessionExpiryStatus(session.expiresAt).isExpired) {
@@ -128,9 +132,9 @@ const clearStoredLocalAdminSession = async () => {
   await AsyncStorage.removeItem(ADMIN_LOCAL_SESSION_KEY).catch(() => undefined);
 };
 
-const loadAdminRole = async (email: string) => {
+const loadAdminAccess = async (email: string) => {
   const rows = await supabaseFetch<SupabaseAdminUser[]>(
-    `admin_users?select=email,role&email=eq.${encodeURIComponent(email)}&limit=1`,
+    `admin_users?select=email,role,store_id&email=eq.${encodeURIComponent(email)}&limit=1`,
   );
   const adminUser = rows[0];
 
@@ -138,7 +142,10 @@ const loadAdminRole = async (email: string) => {
     throw new Error('Usuario sin acceso administrador.');
   }
 
-  return adminUser.role ?? 'seller';
+  return {
+    role: adminUser.role ?? 'seller',
+    storeId: normalizeStoreId(adminUser.store_id),
+  };
 };
 
 export const loadAdminSession = async () => {
@@ -159,14 +166,15 @@ export const loadAdminSession = async () => {
     return null;
   }
 
-  const role = await loadAdminRole(session.email);
+  const adminAccess = await loadAdminAccess(session.email);
   const expiresAt = session.expiresAt ? new Date(session.expiresAt * 1000) : undefined;
 
   return {
     ...createAdminSessionMetadata(new Date(), expiresAt),
     email: session.email,
     mode: 'supabase',
-    role,
+    role: adminAccess.role,
+    storeId: adminAccess.storeId,
   } satisfies AdminSession;
 };
 
@@ -212,14 +220,15 @@ export const signInAdmin = async (email: string, password: string) => {
 
   await saveSupabaseSession(session);
 
-  const role = await loadAdminRole(session.email);
+  const adminAccess = await loadAdminAccess(session.email);
   const visibleExpiresAt = session.expiresAt ? new Date(session.expiresAt * 1000) : undefined;
 
   return {
     ...createAdminSessionMetadata(new Date(), visibleExpiresAt),
     email: session.email,
     mode: 'supabase',
-    role,
+    role: adminAccess.role,
+    storeId: adminAccess.storeId,
   } satisfies AdminSession;
 };
 

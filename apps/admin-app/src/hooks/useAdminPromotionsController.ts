@@ -6,6 +6,9 @@ import {
   type AuditEvent,
   type Category,
   type Product,
+  evaluateComboMarginGuard,
+  evaluateProductPricing,
+  formatCurrency,
 } from '@appmayda/shared/admin';
 import {
   createCategoryId,
@@ -184,6 +187,21 @@ export function useAdminPromotionsController({
     }
 
     const currentIds = promotions[field];
+    const isAdding = !currentIds.includes(productId);
+
+    if (field === 'offerProductIds' && isAdding) {
+      const product = products.find((item) => item.id === productId);
+      const signal = product ? evaluateProductPricing(product) : undefined;
+
+      if (signal?.status === 'blocked') {
+        Alert.alert(
+          'Oferta bloqueada por margen',
+          `${product?.name ?? productId} no puede entrar en ofertas hasta llegar a ${formatCurrency(signal.minAllowedPrice)}.`,
+        );
+        return;
+      }
+    }
+
     const nextIds = currentIds.includes(productId)
       ? currentIds.filter((currentId) => currentId !== productId)
       : [...currentIds, productId];
@@ -226,6 +244,25 @@ export function useAdminPromotionsController({
       return;
     }
 
+    const guard = evaluateComboMarginGuard(
+      {
+        active: true,
+        id: 'draft',
+        name: comboDraft.name.trim(),
+        price,
+        productIds: comboDraft.productIds,
+      },
+      products,
+    );
+
+    if (guard.status === 'blocked') {
+      Alert.alert(
+        'Combo bloqueado por margen',
+        `${guard.reason} Precio minimo sugerido: ${formatCurrency(guard.minAllowedPrice)}.`,
+      );
+      return;
+    }
+
     const nextCombo: PromoCombo = {
       active: true,
       id: createComboId(),
@@ -242,6 +279,20 @@ export function useAdminPromotionsController({
   const toggleComboActive = async (comboId: string) => {
     if (!promotions) {
       return;
+    }
+
+    const currentCombo = promotions.combos.find((combo) => combo.id === comboId);
+
+    if (currentCombo && !currentCombo.active) {
+      const guard = evaluateComboMarginGuard({ ...currentCombo, active: true }, products);
+
+      if (guard.status === 'blocked') {
+        Alert.alert(
+          'No se puede activar',
+          `${guard.reason} Sube el precio del combo a ${formatCurrency(guard.minAllowedPrice)} o ajusta costos.`,
+        );
+        return;
+      }
     }
 
     await persistPromotions({

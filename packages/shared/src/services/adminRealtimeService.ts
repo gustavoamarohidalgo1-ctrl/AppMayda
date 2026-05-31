@@ -1,8 +1,9 @@
 import {
+  adminRealtimeTables,
   createRealtimeHeartbeatMessage,
   createRealtimeJoinMessage,
   createSupabaseRealtimeUrl,
-  isRealtimePostgresChangeMessage,
+  getRealtimePostgresChangeTable,
   parseRealtimeMessage,
   type RealtimeTable,
 } from '../utils/supabaseRealtime';
@@ -15,20 +16,73 @@ import {
 type AdminRealtimeStatus = 'connected' | 'connecting' | 'disabled' | 'error';
 
 type SubscribeAdminRealtimeOptions = {
+  onApprovalsChanged?: () => void;
+  onClaimsChanged?: () => void;
+  onConfigChanged?: () => void;
+  onFinanceChanged?: () => void;
+  onInventoryChanged?: () => void;
   onOrdersChanged: () => void;
+  onPermissionsChanged?: () => void;
+  onPresenceChanged?: () => void;
   onProductsChanged: () => void;
+  onReportsChanged?: () => void;
+  onSyncChanged?: () => void;
   onStatusChange?: (status: AdminRealtimeStatus) => void;
 };
 
 type AdminRealtimeUnsubscribe = () => void;
 
 const HEARTBEAT_INTERVAL_MS = 25000;
+const orderTables = new Set<RealtimeTable>([
+  'orders',
+  'order_courier_history',
+  'order_payment_history',
+  'order_status_history',
+]);
+const productTables = new Set<RealtimeTable>(['products']);
+const inventoryTables = new Set<RealtimeTable>([
+  'inventory_lots',
+  'inventory_purchases',
+  'products',
+  'stock_movements',
+]);
+const financeTables = new Set<RealtimeTable>([
+  'cash_closures',
+  'cash_shifts',
+  'digital_payment_ledger',
+  'operating_expenses',
+  'pos_receipts',
+]);
+const syncTables = new Set<RealtimeTable>([
+  'admin_rpc_action_receipts',
+  'audit_events',
+  'cash_closures',
+  'cash_shifts',
+  'digital_payment_ledger',
+  'inventory_lots',
+  'inventory_purchases',
+  'order_claims',
+  'orders',
+  'pos_receipts',
+  'products',
+  'report_snapshots',
+  'stock_movements',
+]);
 
 const serializeMessage = (message: unknown) => JSON.stringify(message);
 
 export const subscribeAdminRealtime = async ({
+  onApprovalsChanged,
+  onClaimsChanged,
+  onConfigChanged,
+  onFinanceChanged,
+  onInventoryChanged,
   onOrdersChanged,
+  onPermissionsChanged,
+  onPresenceChanged,
   onProductsChanged,
+  onReportsChanged,
+  onSyncChanged,
   onStatusChange,
 }: SubscribeAdminRealtimeOptions): Promise<AdminRealtimeUnsubscribe> => {
   if (!isSupabaseConfigured()) {
@@ -67,11 +121,7 @@ export const subscribeAdminRealtime = async ({
     }
 
     onStatusChange?.('connected');
-    joinTable('orders');
-    joinTable('order_courier_history');
-    joinTable('order_payment_history');
-    joinTable('order_status_history');
-    joinTable('products');
+    adminRealtimeTables.forEach(joinTable);
     heartbeat = setInterval(() => {
       send(createRealtimeHeartbeatMessage(nextRef()));
     }, HEARTBEAT_INTERVAL_MS);
@@ -79,25 +129,54 @@ export const subscribeAdminRealtime = async ({
 
   socket.onmessage = (event) => {
     const message = parseRealtimeMessage(event.data);
+    const table = getRealtimePostgresChangeTable(message);
 
-    if (isRealtimePostgresChangeMessage(message, 'orders')) {
+    if (!table) {
+      return;
+    }
+
+    if (orderTables.has(table)) {
       onOrdersChanged();
     }
 
-    if (isRealtimePostgresChangeMessage(message, 'order_status_history')) {
-      onOrdersChanged();
-    }
-
-    if (isRealtimePostgresChangeMessage(message, 'order_courier_history')) {
-      onOrdersChanged();
-    }
-
-    if (isRealtimePostgresChangeMessage(message, 'order_payment_history')) {
-      onOrdersChanged();
-    }
-
-    if (isRealtimePostgresChangeMessage(message, 'products')) {
+    if (productTables.has(table)) {
       onProductsChanged();
+    }
+
+    if (table === 'approval_requests') {
+      onApprovalsChanged?.();
+    }
+
+    if (table === 'order_claims') {
+      onClaimsChanged?.();
+    }
+
+    if (financeTables.has(table)) {
+      onFinanceChanged?.();
+    }
+
+    if (inventoryTables.has(table)) {
+      onInventoryChanged?.();
+    }
+
+    if (table === 'admin_permission_overrides' || table === 'admin_users') {
+      onPermissionsChanged?.();
+    }
+
+    if (table === 'admin_presence' || table === 'admin_record_locks') {
+      onPresenceChanged?.();
+    }
+
+    if (table === 'admin_remote_config') {
+      onConfigChanged?.();
+    }
+
+    if (table === 'report_snapshots') {
+      onReportsChanged?.();
+    }
+
+    if (syncTables.has(table)) {
+      onSyncChanged?.();
     }
   };
 

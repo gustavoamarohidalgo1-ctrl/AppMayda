@@ -10,6 +10,8 @@ Usa este flujo antes de publicar cliente o admin. La meta es detectar errores de
 EXPO_PUBLIC_SUPABASE_URL=https://tu-proyecto.supabase.co
 EXPO_PUBLIC_SUPABASE_ANON_KEY=tu_anon_key
 EXPO_PUBLIC_BUSINESS_WHATSAPP=51987654321
+EXPO_PUBLIC_APP_ENV=production
+EXPO_PUBLIC_FEATURE_FLAGS=
 EXPO_PUBLIC_ENABLE_LOCAL_ADMIN=false
 EXPO_PUBLIC_ADMIN_DEMO_PIN=
 ```
@@ -20,6 +22,7 @@ EXPO_PUBLIC_ADMIN_DEMO_PIN=
 
 ```bash
 supabase functions deploy create-payment-proof-upload
+supabase functions deploy create-product-image-upload
 supabase functions deploy dispatch-operational-alert
 supabase functions deploy run-operational-health-check
 ```
@@ -45,11 +48,23 @@ Ese comando ejecuta:
 - `npm run release:env`
 - `npm run release:migrations`
 - `npm run smoke`
+- `npm run mobile:checklist`
+- `npm run mobile:evidence`
+- `npm run mobile:e2e:check`
 - `npm run e2e:web`
 
 No publiques si alguno falla.
 
+En GitHub, cualquier rama `release/*` ejecuta ademas la compuerta `staging-release-gates`: instala dependencias, despliega las Edge Functions en staging, corre `npm run release:gates`, valida Supabase staging real, ejecuta el drill de backup/restauracion y dispara `npm run health:cron`. Configura el environment `staging` con estos secretos/variables antes de abrir una rama release:
+
+- Secrets: `SUPABASE_ACCESS_TOKEN`, `SUPABASE_STAGING_PROJECT_REF`, `SUPABASE_STAGING_URL`, `SUPABASE_STAGING_ANON_KEY`, `SUPABASE_STAGING_SERVICE_ROLE_KEY`, `SUPABASE_STAGING_ADMIN_EMAIL`, `SUPABASE_STAGING_ADMIN_PASSWORD`, `APPMAYDA_HEALTH_CHECK_SECRET`.
+- Vars: `EXPO_PUBLIC_BUSINESS_WHATSAPP`, `EXPO_PUBLIC_FEATURE_FLAGS`, `APPMAYDA_HEALTH_ALERT_CHANNELS`, `APPMAYDA_HEALTH_ALERT_COOLDOWN_MINUTES`, `APPMAYDA_HEALTH_DEADMAN_MINUTES`.
+
 `npm run e2e:web` levanta cliente y admin en web, prueba catalogo -> carrito -> cupon -> checkout, repeticion de pedido con reemplazos, consulta de estado por ID + telefono, login admin local de pruebas, cambio de estado de pedido e inventario. El proyecto de Playwright `visual-smoke` tambien captura una pantalla y valida que la superficie principal renderice con dimensiones reales.
+
+`npm run mobile:evidence` valida la plantilla de evidencia mobile real y, si existe `docs/mobile-real-test-evidence.json`, exige resultados `passed` y checks criticos en `true`. En CI o maquina de release usa `MOBILE_EVIDENCE_REQUIRED=true npm run mobile:evidence` para bloquear publicaciones sin evidencia.
+
+`npm run mobile:e2e:check` valida que existan los flujos Maestro para cliente/admin y que cubran IDs criticos de checkout, comprobante, offline/online y franja operativa. Ejecuta `npm run mobile:e2e:client` y `npm run mobile:e2e:admin` en Android fisico/emulador antes de publicar.
 
 ## 3. Smoke test manual
 
@@ -58,6 +73,7 @@ No publiques si alguno falla.
 3. Cliente: consulta estado desde "Mis pedidos" usando ID y telefono.
 4. Admin: inicia sesion, abre dashboard, productos, pedidos, inventario y diagnostico de sincronizacion.
 5. Admin: confirma que no exista acceso por PIN local en produccion.
+6. Mobile real: ejecuta la lista completa de `docs/mobile-release-checklist.md` en Android fisico para validar permisos, SecureStore, WhatsApp, teclado, edge-to-edge, offline/online y comprobantes. Guarda la evidencia en `docs/mobile-real-test-evidence.json` y corre `npm run mobile:evidence`.
 
 ## 4. Validar Supabase staging
 
@@ -68,8 +84,16 @@ EXPO_PUBLIC_SUPABASE_URL=https://tu-staging.supabase.co
 EXPO_PUBLIC_SUPABASE_ANON_KEY=tu_anon_key_staging
 SUPABASE_STAGING_ADMIN_EMAIL=admin-staging@tu-tienda.com
 SUPABASE_STAGING_ADMIN_PASSWORD=tu_password_staging
+SUPABASE_STAGING_SERVICE_ROLE_KEY=tu_service_role_staging
 SUPABASE_STAGING_CONFIRM=I_AM_USING_STAGING
+SUPABASE_STAGING_SEED_CONFIRM=SEED_STAGING
 SUPABASE_STAGING_ALERT_WEBHOOK_URL=https://hooks.example.com/staging-alerts
+```
+
+Para dejar staging con datos reales controlados, revisa `docs/staging-runbook.md` y ejecuta:
+
+```bash
+npm run staging:seed
 ```
 
 Ejecuta:
@@ -78,11 +102,39 @@ Ejecuta:
 npm run staging:supabase
 ```
 
-Ese chequeo confirma `schema_migrations`, crea un pedido real, valida que el stock baje, confirma que el upload directo al bucket este bloqueado, sube un comprobante mediante la Edge Function con URL firmada, confirma que RLS bloquee un `PATCH` anonimo directo, adjunta el comprobante por RPC con ID + telefono, cancela el pedido desde RPC admin y valida que el stock se restaure. Si `SUPABASE_STAGING_ALERT_WEBHOOK_URL` esta configurado, envia un aviso externo cuando el smoke de staging falla.
+Ejecuta el simulacro de backup/restauracion:
+
+```bash
+npm run staging:backup-drill
+```
+
+Tambien puedes correr seed + validacion con:
+
+```bash
+npm run staging:full
+```
+
+Ese chequeo confirma `schema_migrations`, crea un pedido real, valida que el stock baje, confirma que el upload directo al bucket este bloqueado, sube un comprobante mediante la Edge Function con URL firmada, confirma que RLS bloquee un `PATCH` anonimo directo, adjunta el comprobante por RPC con ID + telefono, cancela el pedido desde RPC admin, valida que el stock se restaure y comprueba que staging tiene datos restaurables de productos, pedidos, caja, clientes, pagos y stock. Si `SUPABASE_STAGING_ALERT_WEBHOOK_URL` esta configurado, envia un aviso externo cuando el smoke de staging falla.
+
+## 5. Feature flags y rollout
+
+Las funciones sensibles se controlan con `EXPO_PUBLIC_FEATURE_FLAGS`. Puedes usar formato compacto:
+
+```bash
+EXPO_PUBLIC_FEATURE_FLAGS=advanced_promotions=false,financial_reconciliation=true
+```
+
+O JSON para rollout por ambiente, rol, sucursal y usuario:
+
+```bash
+EXPO_PUBLIC_FEATURE_FLAGS={"cash_close_v2":{"enabled":true,"environments":["staging"],"roles":["owner"],"storeIds":["main"],"userEmails":["dueno@mayda.pe"]}}
+```
+
+El admin muestra cuantas flags estan activas y cuantas quedaron fuera de rollout en la franja operativa.
 
 Si quieres comprobar tambien que la funcion de retencion exponga la limpieza de comprobantes huerfanos, agrega `SUPABASE_STAGING_RUN_RETENTION=true`. Ese paso puede borrar datos antiguos de staging segun la politica de retencion.
 
-## 5. Build EAS
+## 6. Build EAS
 
 Cliente:
 
@@ -99,7 +151,7 @@ npx eas build --profile production --platform android
 
 El perfil `production` genera Android App Bundle, usa canal `production` y fuerza el modo admin local apagado.
 
-## 6. Despues del build
+## 7. Despues del build
 
 1. Instala el artefacto en un dispositivo real.
 2. Repite el smoke test manual con internet y luego con conexion inestable.

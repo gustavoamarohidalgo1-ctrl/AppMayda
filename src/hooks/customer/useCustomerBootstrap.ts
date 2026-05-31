@@ -110,6 +110,7 @@ export function useCustomerBootstrap({
   }, [
     hydrateCartFromStorage,
     hydrateEmptyCart,
+    recordCustomerError,
     setCatalogCategories,
     setCatalogError,
     setCatalogProducts,

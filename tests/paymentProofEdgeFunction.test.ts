@@ -29,6 +29,10 @@ test('payment proof upload uses a validated Edge Function signed URL', () => {
   assert.match(edgeFunction, /normalizePhone\(order\.customer_phone\) !== phone/);
   assert.match(edgeFunction, /payment_proof_not_required/);
   assert.match(edgeFunction, /payment_proof_already_attached/);
+  assert.match(edgeFunction, /idempotencyKey/);
+  assert.match(edgeFunction, /alreadyUploaded/);
+  assert.match(edgeFunction, /alreadyAttached/);
+  assert.match(edgeFunction, /findStorageObject/);
   assert.match(edgeFunction, /SUPABASE_SERVICE_ROLE_KEY/);
   assert.match(supabaseConfig, /\[functions\.create-payment-proof-upload\]/);
   assert.match(supabaseConfig, /verify_jwt = false/);
@@ -38,9 +42,13 @@ test('customer app uploads proof bytes only to the returned signed URL', () => {
   assert.match(paymentProofService, /functions\/v1\/create-payment-proof-upload/);
   assert.match(paymentProofService, /method:\s*'PUT'/);
   assert.match(paymentProofService, /signedUpload\.objectPath/);
+  assert.match(paymentProofService, /createPaymentProofUploadKey/);
+  assert.match(paymentProofService, /isDuplicateStorageObjectError/);
+  assert.match(paymentProofService, /alreadyUploaded/);
   assert.match(paymentProofService, /'X-AppMayda-Client-Id'/);
   assert.doesNotMatch(paymentProofService, /storage\/v1\/object\/\$\{PAYMENT_PROOF_BUCKET\}\/\$\{objectPath\}/);
   assert.match(outboxExecutorService, /customerPhone,\s*\n\s*fileName: proofPayload\.fileName/);
+  assert.match(outboxExecutorService, /inFlightOutboxEntryIds/);
 });
 
 test('customer checkout saves the order before syncing payment proof bytes', () => {

@@ -1,16 +1,26 @@
-name: Validate
+name: CI
 
 on:
   pull_request:
   push:
     branches:
-      - main
-      - master
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  validate:
+  validate-and-e2e:
+    name: Validate local release gates
     runs-on: ubuntu-latest
     env:
+      EXPO_PUBLIC_APP_ENV: test
+      EXPO_PUBLIC_FEATURE_FLAGS: ""
       EXPO_PUBLIC_SUPABASE_URL: https://ci-validation.supabase.co
       EXPO_PUBLIC_SUPABASE_ANON_KEY: ci_anon_key_for_release_validation_1234567890
       EXPO_PUBLIC_BUSINESS_WHATSAPP: "51987654321"
@@ -23,5 +33,75 @@ jobs:
           node-version: 20.19.4
           cache: npm
       - run: npm ci
+      - run: npm run validate
       - run: npx playwright install --with-deps chromium
-      - run: npm run release:preflight
+      - run: npm run e2e:web
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report
+            test-results
+          if-no-files-found: ignore
+
+  staging-release-gates:
+    name: Release branch staging gates
+    if: startsWith(github.ref, 'refs/heads/release/') || startsWith(github.head_ref, 'release/')
+    needs: validate-and-e2e
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      APPMAYDA_HEALTH_ALERT_CHANNELS: ${{ vars.APPMAYDA_HEALTH_ALERT_CHANNELS }}
+      APPMAYDA_HEALTH_ALERT_COOLDOWN_MINUTES: ${{ vars.APPMAYDA_HEALTH_ALERT_COOLDOWN_MINUTES }}
+      APPMAYDA_HEALTH_CHECK_SECRET: ${{ secrets.APPMAYDA_HEALTH_CHECK_SECRET }}
+      APPMAYDA_HEALTH_DEADMAN_MINUTES: ${{ vars.APPMAYDA_HEALTH_DEADMAN_MINUTES }}
+      EXPO_PUBLIC_ADMIN_DEMO_PIN: ""
+      EXPO_PUBLIC_APP_ENV: staging
+      EXPO_PUBLIC_BUSINESS_WHATSAPP: ${{ vars.EXPO_PUBLIC_BUSINESS_WHATSAPP }}
+      EXPO_PUBLIC_ENABLE_LOCAL_ADMIN: "false"
+      EXPO_PUBLIC_FEATURE_FLAGS: ${{ vars.EXPO_PUBLIC_FEATURE_FLAGS }}
+      EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+      EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_STAGING_ADMIN_EMAIL: ${{ secrets.SUPABASE_STAGING_ADMIN_EMAIL }}
+      SUPABASE_STAGING_ADMIN_PASSWORD: ${{ secrets.SUPABASE_STAGING_ADMIN_PASSWORD }}
+      SUPABASE_STAGING_CONFIRM: I_AM_USING_STAGING
+      SUPABASE_STAGING_PROJECT_REF: ${{ secrets.SUPABASE_STAGING_PROJECT_REF }}
+      SUPABASE_STAGING_SEED_CONFIRM: SEED_STAGING
+      SUPABASE_STAGING_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.19.4
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Verify staging release secrets
+        run: |
+          test -n "$EXPO_PUBLIC_SUPABASE_URL"
+          test -n "$EXPO_PUBLIC_SUPABASE_ANON_KEY"
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          test -n "$SUPABASE_STAGING_PROJECT_REF"
+          test -n "$SUPABASE_STAGING_SERVICE_ROLE_KEY"
+          test -n "$SUPABASE_STAGING_ADMIN_EMAIL"
+          test -n "$SUPABASE_STAGING_ADMIN_PASSWORD"
+          test -n "$APPMAYDA_HEALTH_CHECK_SECRET"
+      - name: Deploy staging Edge Functions
+        run: |
+          npx supabase functions deploy create-payment-proof-upload --project-ref "$SUPABASE_STAGING_PROJECT_REF"
+          npx supabase functions deploy create-product-image-upload --project-ref "$SUPABASE_STAGING_PROJECT_REF"
+          npx supabase functions deploy dispatch-operational-alert --project-ref "$SUPABASE_STAGING_PROJECT_REF"
+          npx supabase functions deploy run-operational-health-check --project-ref "$SUPABASE_STAGING_PROJECT_REF"
+      - run: npm run release:gates
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: staging-release-gate-reports
+          path: |
+            docs/staging-seed-manifest.json
+            docs/staging-backup-drill-report.json
+            playwright-report
+            test-results
+          if-no-files-found: ignore

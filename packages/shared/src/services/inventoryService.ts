@@ -1,4 +1,5 @@
 import { syncStockAdjustmentRpc } from '../utils/adminRpcSync';
+import { normalizeStoreId } from '../utils/multiStore';
 import { upsertOutboxEntry } from './outboxService';
 import { isSupabaseConfigured, supabaseFetch } from './supabaseClient';
 import { readJsonStorage, writeJsonStorage } from './storageService';
@@ -15,6 +16,7 @@ export type StockMovement = {
   quantity: number;
   previousStock: number;
   nextStock: number;
+  storeId?: string;
   type: StockMovementType;
   reason: string;
   createdAt: string;
@@ -30,6 +32,7 @@ type SupabaseStockMovement = {
   product_name: string;
   quantity: number;
   reason: string;
+  store_id?: string | null;
 };
 
 type RecordStockMovementOptions = {
@@ -45,6 +48,7 @@ const fromSupabaseStockMovement = (movement: SupabaseStockMovement): StockMoveme
   productName: movement.product_name,
   quantity: movement.quantity,
   reason: movement.reason,
+  storeId: normalizeStoreId(movement.store_id),
   type: movement.movement_type,
 });
 
@@ -57,6 +61,7 @@ const toSupabaseStockMovement = (movement: StockMovement) => ({
   product_name: movement.productName,
   quantity: movement.quantity,
   reason: movement.reason,
+  store_id: normalizeStoreId(movement.storeId),
 });
 
 export const loadStockMovements = async () => {
@@ -73,7 +78,12 @@ export const loadStockMovements = async () => {
     }
   }
 
-  return readJsonStorage<StockMovement[]>(STOCK_MOVEMENTS_KEY, []);
+  const movements = await readJsonStorage<StockMovement[]>(STOCK_MOVEMENTS_KEY, []);
+
+  return movements.map((movement) => ({
+    ...movement,
+    storeId: normalizeStoreId(movement.storeId),
+  }));
 };
 
 export const saveStockMovements = async (movements: StockMovement[]) => {
@@ -109,11 +119,13 @@ export const syncAdminStockAdjustment = async ({
   productName,
   quantityDelta,
   reason,
+  storeId,
 }: {
   productId: string;
   productName: string;
   quantityDelta: number;
   reason: string;
+  storeId?: string;
 }) => {
   await syncStockAdjustmentRpc(
     {
@@ -121,6 +133,7 @@ export const syncAdminStockAdjustment = async ({
       productName,
       quantityDelta,
       reason,
+      storeId,
     },
     {
       enqueueOutbox: upsertOutboxEntry,

@@ -44,13 +44,16 @@ test('admin session expiry status is visible and expires at the configured time'
 });
 
 test('strong confirmations require the exact action phrase and target', () => {
-  const phrase = buildStrongConfirmationPhrase('delete_product', 'Arroz familiar');
+  const phrase = buildStrongConfirmationPhrase('archive_product', 'Arroz familiar');
 
-  assert.equal(phrase, 'ELIMINAR Arroz familiar');
-  assert.equal(isStrongConfirmationMatch(' eliminar   arroz familiar ', phrase), true);
-  assert.equal(isStrongConfirmationMatch('ELIMINAR', phrase), false);
+  assert.equal(phrase, 'ARCHIVAR Arroz familiar');
+  assert.equal(isStrongConfirmationMatch(' archivar   arroz familiar ', phrase), true);
+  assert.equal(isStrongConfirmationMatch('ARCHIVAR', phrase), false);
   assert.equal(buildStrongConfirmationPhrase('restore_catalog', '2 PRODUCTOS'), 'RESTAURAR CATALOGO 2 PRODUCTOS');
   assert.equal(buildStrongConfirmationPhrase('restore_full_backup', '1 PRODUCTOS'), 'RESTAURAR RESPALDO 1 PRODUCTOS');
   assert.equal(buildStrongConfirmationPhrase('close_cash_day', '2026-05-21'), 'CERRAR CAJA 2026-05-21');
   assert.equal(buildStrongConfirmationPhrase('change_payment_status', 'MYD-1'), 'CAMBIAR PAGO MYD-1');
+  assert.equal(buildStrongConfirmationPhrase('approve_payment_refund', 'MYD-1'), 'APROBAR REEMBOLSO MYD-1');
+  assert.equal(buildStrongConfirmationPhrase('approve_price_change', 'Arroz'), 'APROBAR PRECIO Arroz');
+  assert.equal(buildStrongConfirmationPhrase('approve_stock_adjustment', 'Arroz'), 'APROBAR STOCK Arroz');
 });

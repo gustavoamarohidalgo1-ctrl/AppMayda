@@ -21,7 +21,10 @@ import {
   type OrderPreparationRecord,
   type PaymentStatus,
   type Product,
+  type ReturnRefundWorkflowAction,
   type StockMovement,
+  applyReturnRefundWorkflowAction,
+  buildCriticalApprovalRequirement,
   buildStrongConfirmationPhrase,
   canRoleChangeOrderStatus,
   canRoleManageOrderDetails,
@@ -33,6 +36,7 @@ import {
   createLocalAdminOrderStatusHistoryEvent,
   getOrderClaimReasonLabel,
   getOrderClaimStatusLabel,
+  getReturnRefundWorkflowStatusLabel,
   getCourierDispatchEtaMinutes,
   getCashClosureForOrder,
   getStockReservationQuantities,
@@ -92,6 +96,8 @@ const appendOrderNote = (currentNote: string | undefined, entry: string) =>
   [currentNote?.trim(), `[Reparto ${new Date().toISOString()}] ${entry}`]
     .filter(Boolean)
     .join('\n');
+
+const paymentApprovalStatuses = new Set<PaymentStatus>(['verified', 'review_required', 'rejected']);
 
 export function useAdminOrderMutations({
   adminRole,
@@ -296,15 +302,26 @@ export function useAdminOrderMutations({
       return;
     }
 
+    const cancelApproval = buildCriticalApprovalRequirement({
+      action: 'order_cancel',
+      targetLabel: `${currentOrder.id} - ${currentOrder.customerName}`,
+    });
+
     requestStrongConfirmation({
       action: 'cancel_order',
-      detail: `${currentOrder.id} - ${currentOrder.customerName}`,
+      approvalRequirement: cancelApproval,
+      detail: cancelApproval.detail,
       entityId: currentOrder.id,
       entityType: 'order',
-      message: 'Cancelar el pedido cerrara la venta y devolvera el stock de sus productos.',
+      message: cancelApproval.message,
+      minimumReasonLength: cancelApproval.minimumReasonLength,
       onConfirm: () => applyOrderStatusChange(orderId, status),
       phrase: buildStrongConfirmationPhrase('cancel_order', currentOrder.id),
-      title: 'Cancelar pedido',
+      reasonLabel: 'Motivo de cancelacion',
+      reasonRequired: cancelApproval.requiresReason,
+      requiresRemote: true,
+      requiresOwnerApproval: cancelApproval.requiresOwner,
+      title: cancelApproval.title,
     });
   };
 
@@ -387,11 +404,24 @@ export function useAdminOrderMutations({
       return;
     }
 
+    if (paymentStatus === 'refunded' && adminRole !== 'owner') {
+      Alert.alert('Aprobacion del dueno requerida', 'Solo el dueno puede aprobar reembolsos.');
+      return;
+    }
+
     const nextOrders = orders.map((order) =>
       order.id === orderId ? { ...order, paymentStatus } : order,
     );
 
     const normalizedNote = note.trim();
+
+    if (paymentApprovalStatuses.has(paymentStatus) && !normalizedNote) {
+      Alert.alert(
+        'Nota requerida',
+        'Agrega una nota de revision para aprobar, mandar a revision o rechazar el pago.',
+      );
+      return;
+    }
 
     const applyPaymentStatusChange = async () => {
       await persistOrders(nextOrders, orderId, {
@@ -409,22 +439,40 @@ export function useAdminOrderMutations({
           ? 'high'
           : 'normal',
         {
+          approval_action: paymentStatus === 'verified' ? 'paid' : paymentStatus,
           note: normalizedNote || null,
           previous_payment_status: currentOrder.paymentStatus,
           next_payment_status: paymentStatus,
+          payment_method: currentOrder.paymentMethod,
+          payment_operation_number: currentOrder.paymentOperationNumber ?? null,
+          payment_proof_image_url: currentOrder.paymentProofImageUrl ?? null,
         },
       );
     };
 
+    const refundApproval = paymentStatus === 'refunded'
+      ? buildCriticalApprovalRequirement({
+          action: 'refund_payment',
+          amount: currentOrder.total,
+          targetLabel: orderId,
+        })
+      : null;
+
     requestStrongConfirmation({
-      action: 'change_payment_status',
-      detail: `${orderId}: ${paymentStatusMeta[currentOrder.paymentStatus].label} -> ${paymentStatusMeta[paymentStatus].label}`,
+      action: paymentStatus === 'refunded' ? 'approve_payment_refund' : 'change_payment_status',
+      approvalRequirement: refundApproval ?? undefined,
+      detail: refundApproval?.detail ?? `${orderId}: ${paymentStatusMeta[currentOrder.paymentStatus].label} -> ${paymentStatusMeta[paymentStatus].label}`,
       entityId: orderId,
       entityType: 'order',
-      message: 'Cambiar el pago afecta conciliacion, caja y reportes.',
+      message: refundApproval?.message ?? 'Cambiar el pago afecta conciliacion, caja y reportes.',
+      minimumReasonLength: refundApproval?.minimumReasonLength,
       onConfirm: applyPaymentStatusChange,
-      phrase: buildStrongConfirmationPhrase('change_payment_status', orderId),
-      title: 'Cambiar estado de pago',
+      phrase: buildStrongConfirmationPhrase(paymentStatus === 'refunded' ? 'approve_payment_refund' : 'change_payment_status', orderId),
+      reasonLabel: refundApproval ? 'Motivo del reembolso' : undefined,
+      reasonRequired: refundApproval?.requiresReason,
+      requiresRemote: paymentStatus === 'refunded',
+      requiresOwnerApproval: refundApproval?.requiresOwner,
+      title: refundApproval?.title ?? 'Cambiar estado de pago',
     });
   };
 
@@ -564,10 +612,12 @@ export function useAdminOrderMutations({
 
   const saveOrderPreparationChecklist = async ({
     checklist,
+    deliveryEvidenceUri,
     orderId,
     photoUri,
   }: {
     checklist: OrderPreparationChecklist;
+    deliveryEvidenceUri?: string;
     orderId: string;
     photoUri?: string;
   }) => {
@@ -591,6 +641,7 @@ export function useAdminOrderMutations({
     const nextPreparation = createOrderPreparationRecord({
       input: {
         checklist,
+        deliveryEvidenceUri,
         orderId,
         photoUri,
         preparedBy: adminSession?.email,
@@ -611,8 +662,114 @@ export function useAdminOrderMutations({
       'normal',
       {
         checklist: nextPreparation.checklist,
+        hasDeliveryEvidence: Boolean(nextPreparation.deliveryEvidenceUri),
         hasPhoto: Boolean(nextPreparation.photoUri),
+        missingProductCount: (nextPreparation.checklist.productLines ?? []).reduce(
+          (total, line) => total + Math.max(0, line.missingQuantity),
+          0,
+        ),
         preparedBy: nextPreparation.preparedBy,
+        substitutionsApproved: Boolean(nextPreparation.checklist.substitutionsApproved),
+      },
+    );
+  };
+
+  const advanceReturnRefundWorkflow = async (claimId: string, action: ReturnRefundWorkflowAction) => {
+    const currentClaim = orderClaims.find((claim) => claim.id === claimId);
+
+    if (!currentClaim) {
+      Alert.alert('Caso no encontrado', 'No se pudo encontrar la devolucion seleccionada.');
+      return;
+    }
+
+    const order = orders.find((item) => item.id === currentClaim.orderId);
+
+    if (!order) {
+      Alert.alert('Pedido no encontrado', 'No se pudo encontrar el pedido asociado.');
+      return;
+    }
+
+    if (!canRoleManageOrderDetails(adminRole)) {
+      Alert.alert('Accion no permitida', 'Tu rol no puede gestionar devoluciones ni reembolsos.');
+      return;
+    }
+
+    if (!assertOrderIsEditable(order.id)) {
+      return;
+    }
+
+    if ((action === 'approve' || action === 'reject' || action === 'mark_refunded') && adminRole !== 'owner') {
+      Alert.alert('Aprobacion del dueno requerida', 'Solo el dueno puede aprobar, rechazar o ejecutar reembolsos.');
+      return;
+    }
+
+    if (action === 'mark_refunded' && !canRoleManageOrderPayment(adminRole)) {
+      Alert.alert('Accion no permitida', 'Tu rol no puede cambiar pagos.');
+      return;
+    }
+
+    const nextClaim = applyReturnRefundWorkflowAction({
+      action,
+      actorEmail: adminSession?.email,
+      claim: currentClaim,
+      note: `${getOrderClaimReasonLabel(currentClaim.reason)} - ${order.id}`,
+      refundAmount: action === 'mark_refunded' ? order.total : undefined,
+    });
+    const nextClaims = orderClaims.map((claim) => (claim.id === claimId ? nextClaim : claim));
+
+    await persistOrderClaims(nextClaims);
+
+    if (action === 'mark_stock_adjusted') {
+      const orderLine = order.items.find((item) => products.some((product) => product.id === item.productId));
+      const product = orderLine ? products.find((item) => item.id === orderLine.productId) : undefined;
+
+      if (product && orderLine) {
+        const movement = await recordStockMovement(
+          {
+            productId: product.id,
+            productName: product.name,
+            quantity: 0,
+            previousStock: product.stock,
+            nextStock: product.stock,
+            type: 'adjustment',
+            reason: `Revision devolucion ${order.id} ${currentClaim.id}`,
+          },
+          { syncRemote: false },
+        );
+        setStockMovements((current) => [movement, ...current].slice(0, 80));
+      }
+    }
+
+    if (action === 'mark_refunded' && order.paymentStatus !== 'refunded') {
+      const nextOrders = orders.map((item) =>
+        item.id === order.id ? { ...item, paymentStatus: 'refunded' as PaymentStatus } : item,
+      );
+
+      await persistOrders(nextOrders, order.id, {
+        paymentStatus: 'refunded',
+        paymentStatusNote: `Reembolso por caso ${currentClaim.id}`,
+      });
+    }
+
+    if (action === 'reject' || action === 'mark_refunded' || action === 'close') {
+      await appendClaimCustomerNote(
+        order,
+        nextClaim,
+        `${getOrderClaimReasonLabel(nextClaim.reason)} ${getReturnRefundWorkflowStatusLabel(nextClaim.returnRefundWorkflow?.status ?? 'closed').toLowerCase()}.`,
+      );
+    }
+
+    await onRecordAudit(
+      `return_refund_workflow_${action}`,
+      'order',
+      order.id,
+      `${currentClaim.id}: ${getReturnRefundWorkflowStatusLabel(nextClaim.returnRefundWorkflow?.status ?? 'requested')}`,
+      action === 'approve' || action === 'reject' || action === 'mark_refunded' ? 'high' : 'normal',
+      {
+        claimId,
+        customer_phone: currentClaim.customerPhone,
+        refund_amount: nextClaim.returnRefundWorkflow?.refundAmount ?? null,
+        workflow_status: nextClaim.returnRefundWorkflow?.status ?? null,
       },
     );
   };
@@ -669,12 +826,14 @@ export function useAdminOrderMutations({
 
     try {
       await Linking.openURL(url);
+      await onRecordAudit('order_whatsapp_opened', 'order', order.id, `${order.customerName} - ${phone}`);
     } catch {
       Alert.alert('No se pudo abrir WhatsApp', 'Revisa el numero del cliente e intenta nuevamente.');
     }
   };
 
   return {
+    advanceReturnRefundWorkflow,
     assignOrderCourier,
     changeOrderClaimStatus,
     contactOrderCustomer,

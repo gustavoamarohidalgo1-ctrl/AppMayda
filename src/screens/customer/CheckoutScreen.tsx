@@ -33,6 +33,7 @@ import type { CheckoutForm, DeliveryMethod, PaymentMethod, PaymentTiming } from 
 import {
   AddressBookPanel,
   CheckoutAssurancePanel,
+  CheckoutFocusPanel,
   CheckoutHeroPanel,
   CheckoutNextStepsPanel,
   CheckoutReadinessPanel,
@@ -90,7 +91,6 @@ export type CheckoutScreenProps = CheckoutScreenComponents & {
   deliveryFee: number;
   deliveryMethod: DeliveryMethod;
   deliveryWindows: string[];
-  formatCurrency: (value: number) => string;
   handleConfirmOrder: () => void;
   orderTotal: number;
   paymentMethod: PaymentMethod;
@@ -137,7 +137,6 @@ export function CheckoutScreen(props: CheckoutScreenProps) {
     deliveryFee,
     deliveryMethod,
     deliveryWindows,
-    formatCurrency,
     FormField,
     handleConfirmOrder,
     OrderSummary,
@@ -194,6 +193,8 @@ export function CheckoutScreen(props: CheckoutScreenProps) {
           total={orderTotal}
           totalSteps={checkoutReadinessItems.length}
         />
+
+        <CheckoutFocusPanel items={checkoutReadinessItems} styles={styles} />
 
         <CheckoutSteps />
 
@@ -302,6 +303,7 @@ export function CheckoutScreen(props: CheckoutScreenProps) {
               return (
                 <Pressable
                   key={method}
+                  testID={`checkout-payment-method-${method.toLowerCase()}`}
                   onPress={() => selectPaymentMethod(method)}
                   style={[styles.paymentOption, isActive && styles.paymentOptionActive]}
                 >
@@ -320,6 +322,7 @@ export function CheckoutScreen(props: CheckoutScreenProps) {
               return (
                 <Pressable
                   key={option.value}
+                  testID={`checkout-payment-timing-${option.value}`}
                   style={[styles.paymentTimingOption, isActive && styles.paymentTimingOptionActive]}
                   onPress={() => updateForm('paymentTiming', option.value)}
                 >

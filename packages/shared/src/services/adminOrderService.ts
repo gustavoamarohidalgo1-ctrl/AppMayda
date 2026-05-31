@@ -11,10 +11,22 @@ import {
   syncOrderStatusRpc,
   syncPaymentStatusRpc,
 } from '../utils/adminRpcSync';
+import {
+  ADMIN_ORDER_PAGE_SIZE,
+  filterIndexedAdminOrders,
+  indexAdminOrders,
+  paginateItems,
+  sortAdminOrdersByRecency,
+  type AdminOrderDateFilter,
+  type AdminOrderFilter,
+  type AdminPaymentFilter,
+  type PaginationResult,
+} from '../utils/adminPerformance';
 import { getReadableSyncError } from '../utils/syncCenter';
+import { normalizeStoreId } from '../utils/multiStore';
 import { normalizePaymentStatus } from '../utils/paymentStatus';
 import { upsertOutboxEntry } from './outboxService';
-import { isSupabaseConfigured, supabaseFetch } from './supabaseClient';
+import { isSupabaseConfigured, supabaseFetch, supabaseFetchWithResponse } from './supabaseClient';
 import { readJsonStorage, writeJsonStorage } from './storageService';
 import { appendSyncEvent } from './syncCenterService';
 
@@ -45,6 +57,7 @@ export type AdminOrder = {
   paymentStatus: PaymentStatus;
   paymentTiming?: PaymentTiming;
   status: OrderStatus;
+  storeId?: string;
   subtotal?: number;
   lastSyncAttemptAt?: string;
   syncError?: string;
@@ -135,6 +148,7 @@ type SupabaseAdminOrder = {
   payment_status?: PaymentStatus | null;
   payment_timing?: PaymentTiming | null;
   status: OrderStatus;
+  store_id?: string | null;
   subtotal?: number | null;
   total: number;
 };
@@ -170,6 +184,158 @@ type SupabaseOrderPaymentHistoryEvent = {
   source?: string | null;
 };
 
+export type AdminOrdersPageOptions = {
+  courierFilter?: string;
+  dateFilter?: AdminOrderDateFilter;
+  filter?: AdminOrderFilter;
+  page?: number;
+  pageSize?: number;
+  paymentFilter?: AdminPaymentFilter;
+  searchTerm?: string;
+};
+
+export type AdminOrdersPage = PaginationResult<AdminOrder> & {
+  source: 'local' | 'remote' | 'rpc';
+};
+
+type AdminOrdersPageRpcResponse = {
+  currentPage?: number;
+  items?: SupabaseAdminOrder[];
+  pageCount?: number;
+  pageSize?: number;
+  source?: 'rpc';
+  totalCount?: number;
+};
+
+const getSafePage = (page?: number) => Math.max(1, Math.floor(page ?? 1) || 1);
+
+const getSafePageSize = (pageSize?: number) =>
+  Math.max(1, Math.min(100, Math.floor(pageSize ?? ADMIN_ORDER_PAGE_SIZE) || ADMIN_ORDER_PAGE_SIZE));
+
+const parseContentRangeTotal = (contentRange: string | null, fallbackTotal: number) => {
+  if (!contentRange) {
+    return fallbackTotal;
+  }
+
+  const total = Number(contentRange.split('/')[1]);
+
+  return Number.isFinite(total) ? total : fallbackTotal;
+};
+
+const createOrdersPageFromRemoteRows = ({
+  currentPage,
+  pageCount,
+  pageSize,
+  rows,
+  source,
+  totalCount,
+}: {
+  currentPage: number;
+  pageCount: number;
+  pageSize: number;
+  rows: SupabaseAdminOrder[];
+  source: AdminOrdersPage['source'];
+  totalCount: number;
+}): AdminOrdersPage => {
+  const startIndex = rows.length > 0 ? (currentPage - 1) * pageSize + 1 : 0;
+
+  return {
+    currentPage,
+    endIndex: rows.length > 0 ? startIndex + rows.length - 1 : 0,
+    hasNextPage: currentPage < pageCount,
+    hasPreviousPage: currentPage > 1,
+    items: rows.map(fromSupabaseOrder),
+    pageCount,
+    pageSize,
+    source,
+    startIndex,
+    totalCount,
+  };
+};
+
+const createOrderPageRpcBody = ({
+  courierFilter = 'all',
+  dateFilter = 'all',
+  filter = 'active',
+  page,
+  pageSize,
+  paymentFilter = 'all',
+  searchTerm = '',
+}: Required<Pick<AdminOrdersPageOptions, 'page' | 'pageSize'>> & Omit<AdminOrdersPageOptions, 'page' | 'pageSize'>) => ({
+  courier_filter_input: courierFilter,
+  date_filter_input: dateFilter,
+  filter_input: filter,
+  page_input: page,
+  page_size_input: pageSize,
+  payment_filter_input: paymentFilter,
+  search_input: searchTerm,
+});
+
+const createRemoteOrdersPagePath = ({
+  courierFilter = 'all',
+  dateFilter = 'all',
+  filter = 'active',
+  page,
+  pageSize,
+  paymentFilter = 'all',
+  searchTerm = '',
+}: Required<Pick<AdminOrdersPageOptions, 'page' | 'pageSize'>> & Omit<AdminOrdersPageOptions, 'page' | 'pageSize'>) => {
+  const offset = (page - 1) * pageSize;
+  const params = new URLSearchParams({
+    limit: String(pageSize),
+    offset: String(offset),
+    order: 'created_at.desc',
+    select: '*,order_items(*)',
+  });
+
+  if (filter === 'active') {
+    params.set('status', 'not.in.(delivered,cancelled)');
+  } else if (filter === 'historical') {
+    params.set('status', 'in.(delivered,cancelled)');
+  } else if (filter !== 'all' && filter !== 'delayed') {
+    params.set('status', `eq.${filter}`);
+  }
+
+  if (paymentFilter !== 'all') {
+    params.set('payment_method', `eq.${paymentFilter}`);
+  }
+
+  if (courierFilter === 'unassigned') {
+    params.set('courier_email', 'is.null');
+  } else if (courierFilter !== 'all') {
+    params.set('courier_email', `eq.${courierFilter}`);
+  }
+
+  if (dateFilter === 'today' || dateFilter === 'week') {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startDate = dateFilter === 'today'
+      ? startOfToday
+      : new Date(startOfToday.getTime() - startOfToday.getDay() * 24 * 60 * 60 * 1000);
+
+    params.set('created_at', `gte.${startDate.toISOString()}`);
+  }
+
+  const query = searchTerm.trim();
+
+  if (query) {
+    const escapedQuery = query.replace(/[*,()]/g, ' ');
+    params.set(
+      'or',
+      [
+        `id.ilike.*${escapedQuery}*`,
+        `customer_name.ilike.*${escapedQuery}*`,
+        `customer_phone.ilike.*${escapedQuery}*`,
+        `customer_address.ilike.*${escapedQuery}*`,
+        `courier_email.ilike.*${escapedQuery}*`,
+        `payment_operation_number.ilike.*${escapedQuery}*`,
+      ].join(','),
+    );
+  }
+
+  return `orders?${params.toString()}`;
+};
+
 const fromSupabaseOrder = (order: SupabaseAdminOrder): AdminOrder => ({
   addressReference: order.address_reference ?? undefined,
   createdAt: order.client_created_at ?? order.created_at,
@@ -199,6 +365,7 @@ const fromSupabaseOrder = (order: SupabaseAdminOrder): AdminOrder => ({
   paymentStatus: normalizePaymentStatus(order.payment_status, order.payment_method, order.payment_timing ?? undefined),
   paymentTiming: order.payment_timing ?? undefined,
   status: order.status,
+  storeId: normalizeStoreId(order.store_id),
   subtotal: Number(order.subtotal ?? 0),
   syncStatus: 'synced',
   total: Number(order.total),
@@ -207,6 +374,7 @@ const fromSupabaseOrder = (order: SupabaseAdminOrder): AdminOrder => ({
 const normalizeAdminOrder = (order: AdminOrder): AdminOrder => ({
   ...order,
   paymentStatus: normalizePaymentStatus(order.paymentStatus, order.paymentMethod, order.paymentTiming),
+  storeId: normalizeStoreId(order.storeId),
 });
 
 const fromSupabaseOrderStatusHistory = (
@@ -419,6 +587,7 @@ const sampleOrders: AdminOrder[] = [
     paymentStatus: 'pending',
     paymentTiming: 'now',
     status: 'pending',
+    storeId: 'main',
     subtotal: 37.8,
     total: 42.8,
     createdAt: new Date().toISOString(),
@@ -440,6 +609,7 @@ const sampleOrders: AdminOrder[] = [
     paymentStatus: 'pending',
     paymentTiming: 'onDelivery',
     status: 'confirmed',
+    storeId: 'main',
     subtotal: 20.9,
     total: 20.9,
     createdAt: new Date(Date.now() - 1000 * 60 * 45).toISOString(),
@@ -457,8 +627,13 @@ export const loadAdminOrders = async () => {
         'orders?select=*,order_items(*)&order=created_at.desc',
       );
       return rows.map(fromSupabaseOrder);
-    } catch {
-      // Local orders keep the admin usable while Supabase permissions are being configured.
+    } catch (error) {
+      await appendSyncEvent({
+        detail: getReadableSyncError(error),
+        domain: 'admin-orders',
+        level: 'warning',
+        message: 'No se pudo cargar pedidos remotos; el admin esta usando respaldo local.',
+      }).catch(() => undefined);
     }
   }
 
@@ -483,18 +658,19 @@ export const loadAdminOrders = async () => {
     deliveryFee?: number;
     deliveryMethod: DeliveryMethod;
     discount?: number;
-      paymentMethod: PaymentMethod;
-      paymentOperationNumber?: string;
-      paymentProofImageUrl?: string;
-      paymentProofSubmittedAt?: string;
-      paymentStatus?: PaymentStatus;
-      status?: OrderStatus;
-      subtotal?: number;
+    paymentMethod: PaymentMethod;
+    paymentOperationNumber?: string;
+    paymentProofImageUrl?: string;
+    paymentProofSubmittedAt?: string;
+    paymentStatus?: PaymentStatus;
+    status?: OrderStatus;
+    subtotal?: number;
     total: number;
     items: AdminOrder['items'];
     lastSyncAttemptAt?: string;
     syncError?: string;
     syncStatus?: OrderSyncStatus;
+    storeId?: string;
   }> | null>(ORDER_STORAGE_KEY, null);
 
   if (storedCustomerOrders) {
@@ -516,6 +692,7 @@ export const loadAdminOrders = async () => {
       paymentStatus: normalizePaymentStatus(order.paymentStatus, order.paymentMethod, order.customer.paymentTiming),
       paymentTiming: order.customer.paymentTiming,
       status: order.status ?? 'pending',
+      storeId: normalizeStoreId(order.storeId),
       subtotal: order.subtotal,
       lastSyncAttemptAt: order.lastSyncAttemptAt,
       syncError: order.syncError,
@@ -528,6 +705,98 @@ export const loadAdminOrders = async () => {
 
   await writeJsonStorage(ADMIN_ORDER_STORAGE_KEY, sampleOrders);
   return sampleOrders;
+};
+
+export const loadAdminOrdersPage = async (options: AdminOrdersPageOptions = {}): Promise<AdminOrdersPage> => {
+  const page = getSafePage(options.page);
+  const pageSize = getSafePageSize(options.pageSize);
+
+  if (isSupabaseConfigured()) {
+    try {
+      const rpcPage = await supabaseFetch<AdminOrdersPageRpcResponse>('rpc/get_admin_order_page', {
+        method: 'POST',
+        body: createOrderPageRpcBody({
+          ...options,
+          page,
+          pageSize,
+        }),
+      });
+      const rows = rpcPage.items ?? [];
+      const totalCount = Number(rpcPage.totalCount ?? rows.length);
+      const resolvedPageSize = getSafePageSize(rpcPage.pageSize ?? pageSize);
+      const pageCount = Math.max(1, Number(rpcPage.pageCount ?? Math.ceil(totalCount / resolvedPageSize)));
+      const currentPage = Math.min(getSafePage(rpcPage.currentPage ?? page), pageCount);
+
+      return createOrdersPageFromRemoteRows({
+        currentPage,
+        pageCount,
+        pageSize: resolvedPageSize,
+        rows,
+        source: 'rpc',
+        totalCount,
+      });
+    } catch (rpcError) {
+      if (options.filter === 'delayed') {
+        await appendSyncEvent({
+          detail: getReadableSyncError(rpcError),
+          domain: 'admin-orders',
+          level: 'warning',
+          message: 'No se pudo paginar pedidos por RPC; el admin esta usando paginacion local.',
+        }).catch(() => undefined);
+      }
+    }
+  }
+
+  if (isSupabaseConfigured() && options.filter !== 'delayed') {
+    try {
+      const response = await supabaseFetchWithResponse<SupabaseAdminOrder[]>(
+        createRemoteOrdersPagePath({
+          ...options,
+          page,
+          pageSize,
+        }),
+        {
+          headers: {
+            Prefer: 'count=exact',
+          },
+        },
+      );
+      const totalCount = parseContentRangeTotal(response.headers.get('content-range'), response.data.length);
+      const pageCount = Math.max(1, Math.ceil(totalCount / pageSize));
+      const currentPage = Math.min(page, pageCount);
+
+      return createOrdersPageFromRemoteRows({
+        currentPage,
+        pageCount,
+        pageSize,
+        rows: response.data,
+        source: 'remote',
+        totalCount,
+      });
+    } catch (error) {
+      await appendSyncEvent({
+        detail: getReadableSyncError(error),
+        domain: 'admin-orders',
+        level: 'warning',
+        message: 'No se pudo paginar pedidos remotos; el admin esta usando paginacion local.',
+      }).catch(() => undefined);
+    }
+  }
+
+  const localOrders = sortAdminOrdersByRecency(await loadAdminOrders());
+  const filteredOrders = filterIndexedAdminOrders(indexAdminOrders(localOrders), {
+    courierFilter: options.courierFilter ?? 'all',
+    dateFilter: options.dateFilter ?? 'all',
+    filter: options.filter ?? 'active',
+    paymentFilter: options.paymentFilter ?? 'all',
+    searchTerm: options.searchTerm ?? '',
+  });
+  const paginatedOrders = paginateItems(filteredOrders, page, pageSize);
+
+  return {
+    ...paginatedOrders,
+    source: 'local',
+  };
 };
 
 export const loadAdminOrderStatusHistory = async () => {
@@ -636,24 +905,12 @@ export const saveAdminOrders = async (orders: AdminOrder[]) => {
     return;
   }
 
-  await Promise.all(
-    orders.map((order) =>
-      supabaseFetch(`orders?id=eq.${encodeURIComponent(order.id)}`, {
-        method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
-        body: {
-          courier_email: order.courierEmail ?? null,
-          estimated_delivery_at: order.estimatedDeliveryAt ?? null,
-          internal_note: order.internalNote ?? null,
-          payment_operation_number: order.paymentOperationNumber ?? null,
-          payment_proof_image_url: order.paymentProofImageUrl ?? null,
-          payment_proof_submitted_at: order.paymentProofSubmittedAt ?? null,
-          payment_status: order.paymentStatus,
-          status: order.status,
-        },
-      }).catch(() => undefined),
-    ),
-  );
+  await appendSyncEvent({
+    detail: 'saveAdminOrders solo persiste el snapshot local; usa saveAdminOrderPatch para RPCs auditados.',
+    domain: 'admin-orders',
+    level: 'warning',
+    message: 'Guardado masivo remoto bloqueado por seguridad.',
+  }).catch(() => undefined);
 };
 
 export const saveAdminOrderPatch = async (orders: AdminOrder[], orderId: string, patch: AdminOrderPatch) => {

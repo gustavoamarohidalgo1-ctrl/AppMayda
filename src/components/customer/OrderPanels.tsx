@@ -288,6 +288,20 @@ export function SavedOrderCard({
 
       <CustomerOrderProgress status={order.status} styles={styles} />
 
+      <View style={styles.customerStatusInsight}>
+        <View style={styles.customerStatusInsightIcon}>
+          {order.status === 'cancelled' ? (
+            <AlertCircle color="#b42318" size={15} strokeWidth={2.7} />
+          ) : (
+            <CheckCircle2 color="#0f766e" size={15} strokeWidth={2.7} />
+          )}
+        </View>
+        <View style={styles.customerStatusInsightCopy}>
+          <Text style={styles.customerStatusInsightTitle}>{status.detail}</Text>
+          <Text style={styles.customerStatusInsightText}>{status.nextAction}</Text>
+        </View>
+      </View>
+
       {syncLabel ? (
         <View style={styles.syncNotice}>
           <WifiOff color="#b45309" size={15} />

@@ -3,6 +3,7 @@ const path = require('path');
 
 const rootDir = path.resolve(__dirname, '..');
 const migrationsDir = path.join(rootDir, 'database', 'migrations');
+const migrationsReadmePath = path.join(migrationsDir, 'README.md');
 const schemaPath = path.join(rootDir, 'database', 'supabase-schema.sql');
 
 const failures = [];
@@ -13,6 +14,10 @@ if (!fs.existsSync(migrationsDir)) {
 
 if (!fs.existsSync(schemaPath)) {
   failures.push('database/supabase-schema.sql no existe.');
+}
+
+if (!fs.existsSync(migrationsReadmePath)) {
+  failures.push('database/migrations/README.md no existe.');
 }
 
 const migrationFiles = fs.existsSync(migrationsDir)
@@ -38,7 +43,11 @@ const allMigrations = migrationFiles
   .map((fileName) => fs.readFileSync(path.join(migrationsDir, fileName), 'utf8'))
   .join('\n');
 const schema = fs.existsSync(schemaPath) ? fs.readFileSync(schemaPath, 'utf8') : '';
+const migrationsReadme = fs.existsSync(migrationsReadmePath)
+  ? fs.readFileSync(migrationsReadmePath, 'utf8')
+  : '';
 const latestMigration = migrationFiles.at(-1) ?? 'sin migraciones';
+const latestMigrationVersion = latestMigration.match(/^(\d{3})_/)?.[1];
 
 [
   'create_customer_order',
@@ -102,6 +111,33 @@ const latestMigration = migrationFiles.at(-1) ?? 'sin migraciones';
   'cash_shifts',
   'is_order_locked_by_cash_closure',
   'order_locked_by_cash_closure',
+  'stores',
+  'store_id',
+  'digital_payment_ledger',
+  'multi_store_and_digital_payment_ledger',
+  'archived_at',
+  'archive_reason',
+  'product_archive_metadata',
+  'approval_requests',
+  'product-images',
+  'approval_requests_product_images_and_returns_workflow',
+  'order_claims',
+  'resolve_approval_request',
+  'cleanup_orphan_product_images',
+  'order_claims_approval_rpc_and_product_image_hygiene',
+  'admin_permission_overrides',
+  'accounting_ledger_entries',
+  'inventory_lots',
+  'review_status',
+  'realtime_permissions_ledger_cash_inventory_lots',
+  'barcode',
+  'pos.sell',
+  'admin_presence',
+  'admin_record_locks',
+  'admin_remote_config',
+  'pos_receipts',
+  'report_snapshots',
+  'presence_locks_pos_config_snapshots',
 ].forEach((token) => {
   if (!allMigrations.includes(token)) {
     failures.push(`Las migraciones no contienen ${token}.`);
@@ -111,6 +147,18 @@ const latestMigration = migrationFiles.at(-1) ?? 'sin migraciones';
     failures.push(`supabase-schema.sql no contiene ${token}; actualiza el schema consolidado antes de publicar.`);
   }
 });
+
+migrationFiles.forEach((fileName) => {
+  if (!migrationsReadme.includes(fileName)) {
+    failures.push(`database/migrations/README.md no lista ${fileName}.`);
+  }
+});
+
+if (latestMigrationVersion && !schema.includes(`('${latestMigrationVersion}',`)) {
+  failures.push(
+    `supabase-schema.sql no registra la version ${latestMigrationVersion} en schema_migrations; actualiza el schema consolidado.`,
+  );
+}
 
 if (failures.length > 0) {
   console.error('Migration check failed:');

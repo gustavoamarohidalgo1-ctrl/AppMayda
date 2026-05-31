@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   APPMAYDA_APP_VERSION,
+  createErrorBoundaryMetadata,
   summarizeAppErrorEvents,
   type AppErrorEvent,
 } from '../packages/shared/src/utils/errorMonitoring';
@@ -38,4 +39,16 @@ test('app error summary keeps support-friendly totals by surface and severity', 
   assert.equal(summary.bySurface.customer, 1);
   assert.equal(summary.bySurface.admin, 1);
   assert.equal(summary.lastEventAt, '2026-05-22T10:00:00.000Z');
+});
+
+test('error boundary metadata keeps crash reports compact and traceable', () => {
+  const metadata = createErrorBoundaryMetadata({
+    componentStack: `\n${'CheckoutScreen > '.repeat(200)}`,
+    errorId: `boundary-${'x'.repeat(200)}`,
+    retryCount: 2,
+  });
+
+  assert.equal(String(metadata.boundaryErrorId).length, 120);
+  assert.equal(String(metadata.componentStack).length, 1600);
+  assert.equal(metadata.retryCount, 2);
 });

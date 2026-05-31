@@ -1,3 +1,5 @@
+import { appConfig } from './appConfig';
+
 export const BUSINESS_NAME = 'Tienda Mayda';
 export const STORE_AREA = 'Atencion local y pedidos por delivery';
 export const DELIVERY_PROMISE = '30-45 min';
@@ -115,14 +117,7 @@ export const getStoreOpenState = (now = new Date()) => {
   };
 };
 
-declare const process: {
-  env?: {
-    EXPO_PUBLIC_BUSINESS_EMAIL?: string;
-    EXPO_PUBLIC_BUSINESS_WHATSAPP?: string;
-  };
-};
-
 // Coloca el numero de WhatsApp de la tienda con codigo de pais, por ejemplo: 51987654321.
 // Si queda vacio, la app abrira WhatsApp para elegir contacto manualmente.
-export const BUSINESS_WHATSAPP = process.env?.EXPO_PUBLIC_BUSINESS_WHATSAPP?.trim() ?? '';
-export const BUSINESS_SUPPORT_EMAIL = process.env?.EXPO_PUBLIC_BUSINESS_EMAIL?.trim() ?? '';
+export const BUSINESS_WHATSAPP = appConfig.business.whatsapp;
+export const BUSINESS_SUPPORT_EMAIL = appConfig.business.supportEmail;

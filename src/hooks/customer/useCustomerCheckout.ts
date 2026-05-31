@@ -4,6 +4,7 @@ import { Alert } from 'react-native';
 import {
   applySoldItemsToCatalog,
   createOrderId,
+  createPaymentProofUploadKey,
   hasCheckoutErrors,
   initialCheckoutForm,
   loadSavedOrders,
@@ -203,6 +204,7 @@ export function useCustomerCheckout({
 
     const paymentProofSubmittedAt =
       normalizedPaymentOperationNumber || paymentProofImageUrl ? new Date().toISOString() : undefined;
+    const paymentProofUploadKey = persistedPaymentProofImage ? createPaymentProofUploadKey(orderId) : undefined;
     const savedOrder: SavedOrder = {
       id: orderId,
       createdAt: new Date().toISOString(),
@@ -218,6 +220,7 @@ export function useCustomerCheckout({
       paymentProofLocalUri: persistedPaymentProofImage?.uri,
       paymentProofMimeType: persistedPaymentProofImage?.mimeType ?? undefined,
       paymentProofSubmittedAt,
+      paymentProofUploadKey,
       paymentProofUploadStatus: persistedPaymentProofImage ? 'queued' : undefined,
       paymentStatus: 'pending',
       subtotal: cartTotal,

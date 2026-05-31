@@ -1,0 +1,84 @@
+appId: com.appmayda.cliente
+name: Client checkout with digital payment proof
+tags:
+  - mobile
+  - checkout
+---
+- setAirplaneMode: disabled
+- addMedia:
+    - "./assets/icon.png"
+- launchApp:
+    clearState: true
+    permissions:
+      all: allow
+- assertVisible: "Tienda Mayda"
+- tapOn:
+    id: "add-product-p-001"
+    retryTapIfNoChange: true
+- tapOn:
+    id: "tab-cart"
+- tapOn:
+    id: "cart-continue-button"
+- scrollUntilVisible:
+    element:
+      id: "checkout-name-input"
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: "checkout-name-input"
+- inputText: "Cliente Maestro"
+- tapOn:
+    id: "checkout-phone-input"
+- inputText: "987654321"
+- tapOn:
+    id: "checkout-address-input"
+- inputText: "Av. Mobile 123"
+- tapOn:
+    id: "checkout-address-reference-input"
+- inputText: "Puerta verde"
+- hideKeyboard
+- scrollUntilVisible:
+    element:
+      id: "checkout-payment-method-yape"
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: "checkout-payment-method-yape"
+- tapOn:
+    id: "checkout-payment-timing-now"
+- scrollUntilVisible:
+    element:
+      id: "payment-operation-number-input"
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    id: "payment-operation-number-input"
+- inputText: "845219"
+- hideKeyboard
+- assertVisible:
+    id: "payment-proof-status"
+- tapOn:
+    id: "payment-proof-pick-button"
+    optional: true
+- tapOn:
+    text: "Permitir"
+    optional: true
+- tapOn:
+    text: "Allow"
+    optional: true
+- tapOn:
+    id: "com.google.android.providers.media.module:id/icon_thumbnail"
+    optional: true
+- tapOn:
+    id: "com.google.android.documentsui:id/icon_thumb"
+    optional: true
+- assertVisible:
+    id: "payment-proof-preview"
+    optional: true
+- scrollUntilVisible:
+    element:
+      id: "checkout-submit-button"
+    direction: DOWN
+    centerElement: true
+- assertVisible:
+    id: "checkout-submit-button"

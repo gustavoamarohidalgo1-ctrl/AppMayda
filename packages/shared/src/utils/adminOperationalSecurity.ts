@@ -37,21 +37,27 @@ export type AdminSessionMetadata = {
 };
 
 export type StrongConfirmationAction =
+  | 'approve_payment_refund'
+  | 'approve_price_change'
+  | 'approve_stock_adjustment'
+  | 'archive_product'
   | 'cancel_order'
   | 'change_admin_role'
   | 'change_payment_status'
   | 'close_cash_day'
-  | 'delete_product'
   | 'remove_admin_user'
   | 'restore_catalog'
   | 'restore_full_backup';
 
 const actionPhrase: Record<StrongConfirmationAction, string> = {
+  approve_payment_refund: 'APROBAR REEMBOLSO',
+  approve_price_change: 'APROBAR PRECIO',
+  approve_stock_adjustment: 'APROBAR STOCK',
+  archive_product: 'ARCHIVAR',
   cancel_order: 'CANCELAR',
   change_admin_role: 'CAMBIAR ROL',
   change_payment_status: 'CAMBIAR PAGO',
   close_cash_day: 'CERRAR CAJA',
-  delete_product: 'ELIMINAR',
   remove_admin_user: 'QUITAR ACCESO',
   restore_catalog: 'RESTAURAR CATALOGO',
   restore_full_backup: 'RESTAURAR RESPALDO',

@@ -831,6 +831,7 @@ export const dashboardStyles = {
     },
   reportAmounts: {
       alignItems: 'flex-end',
+      gap: 6,
     },
   reportRevenue: {
       color: '#0f766e',

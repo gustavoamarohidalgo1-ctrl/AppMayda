@@ -7,8 +7,10 @@ import {
   createBusinessDateKey,
   createCashShift,
   getCashClosureForOrder,
+  getCashShiftWorkflowStatus,
   isCashDifferenceReasonRequired,
   isOrderLockedByCashClosure,
+  transitionCashShiftWorkflow,
 } from '../packages/shared/src/utils/cashClose';
 import { calculateSuggestedPurchaseQuantity } from '../packages/shared/src/utils/inventoryPlanning';
 
@@ -92,6 +94,46 @@ test('cash shifts require difference reasons and lock closed orders', () => {
   assert.equal(closedShift.closureId, closure.id);
   assert.equal(isOrderLockedByCashClosure('MYD-LOCKED', [closure]), true);
   assert.equal(getCashClosureForOrder('MYD-LOCKED', [closure])?.shiftId, shift.id);
+});
+
+test('cash shift workflow moves counted review approval lock and controlled reopen', () => {
+  const shift = createCashShift({
+    businessDate: '2026-05-23',
+    openedAt: '2026-05-23T08:00:00.000Z',
+    openedBy: 'cashier@appmayda.test',
+  });
+  const counted = transitionCashShiftWorkflow({
+    actor: 'cashier@appmayda.test',
+    at: '2026-05-23T20:00:00.000Z',
+    event: 'count',
+    shift,
+  });
+  const approved = transitionCashShiftWorkflow({
+    actor: 'owner@appmayda.test',
+    at: '2026-05-23T20:10:00.000Z',
+    event: 'approve',
+    shift: counted,
+  });
+  const locked = transitionCashShiftWorkflow({
+    actor: 'owner@appmayda.test',
+    at: '2026-05-23T20:15:00.000Z',
+    event: 'lock',
+    shift: approved,
+  });
+  const reopened = transitionCashShiftWorkflow({
+    actor: 'owner@appmayda.test',
+    at: '2026-05-23T20:20:00.000Z',
+    event: 'reopen',
+    reason: 'Correccion con comprobante',
+    shift: locked,
+  });
+
+  assert.equal(getCashShiftWorkflowStatus(counted), 'counted');
+  assert.equal(approved.approvedBy, 'owner@appmayda.test');
+  assert.equal(getCashShiftWorkflowStatus(locked), 'locked');
+  assert.equal(reopened.status, 'open');
+  assert.equal(reopened.reviewStatus, 'reopened');
+  assert.equal(reopened.reopenReason, 'Correccion con comprobante');
 });
 
 test('inventory purchase suggestion respects minimum stock and demand buffer', () => {

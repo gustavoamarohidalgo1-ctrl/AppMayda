@@ -517,6 +517,12 @@ using (public.has_admin_role(array['owner', 'seller', 'accountant']));
 
 do $$
 begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    execute 'grant usage on schema public to service_role';
+    execute 'grant all privileges on all tables in schema public to service_role';
+    execute 'grant all privileges on all sequences in schema public to service_role';
+  end if;
+
   if to_regclass('storage.objects') is not null then
     execute 'drop policy if exists "Payment proofs are readable by admins" on storage.objects';
     execute 'create policy "Payment proofs are readable by admins" on storage.objects for select to authenticated using (bucket_id = ''payment-proofs'' and public.has_admin_role(array[''owner'', ''seller'', ''cashier'']))';

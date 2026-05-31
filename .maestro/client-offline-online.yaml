@@ -1,0 +1,17 @@
+appId: com.appmayda.cliente
+name: Client offline online signal
+tags:
+  - mobile
+  - network
+---
+- launchApp:
+    clearState: true
+- assertVisible: "Tienda Mayda"
+- setAirplaneMode: enabled
+- extendedWaitUntil:
+    visible: "Sin conexion"
+    timeout: 10000
+- setAirplaneMode: disabled
+- extendedWaitUntil:
+    notVisible: "Sin conexion"
+    timeout: 15000

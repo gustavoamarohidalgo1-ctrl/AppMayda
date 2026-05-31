@@ -2,6 +2,7 @@ import type { PaymentMethod, Product } from '../types/shop';
 import type { AdminListOrder } from './adminPerformance';
 import { createClientActionId } from './adminRpcSync';
 import { createBusinessDateKey } from './cashClose';
+import { DEFAULT_STORE_ID, normalizeStoreId } from './multiStore';
 import type { PurchaseEntry } from './purchasePlanning';
 
 export type OperatingExpenseCategory = 'bolsas' | 'movilidad' | 'otros' | 'servicios' | 'sueldos';
@@ -16,6 +17,7 @@ export type OperatingExpense = {
   note?: string;
   paidBy?: string;
   paymentMethod: PaymentMethod;
+  storeId?: string;
 };
 
 export type OperatingExpenseDraft = {
@@ -105,6 +107,7 @@ export const normalizeOperatingExpense = (expense: OperatingExpense): OperatingE
     note: expense.note?.trim() || undefined,
     paidBy: expense.paidBy?.trim() || undefined,
     paymentMethod: paymentMethods.includes(expense.paymentMethod) ? expense.paymentMethod : 'Efectivo',
+    storeId: normalizeStoreId(expense.storeId),
   };
 };
 
@@ -116,6 +119,7 @@ export const createOperatingExpense = ({
   note,
   paidBy,
   paymentMethod,
+  storeId = DEFAULT_STORE_ID,
 }: {
   amount: number;
   businessDate?: string;
@@ -124,9 +128,11 @@ export const createOperatingExpense = ({
   note?: string;
   paidBy?: string;
   paymentMethod: PaymentMethod;
+  storeId?: string;
 }): OperatingExpense => {
   const safeBusinessDate = businessDate || createBusinessDateKey(new Date(createdAt));
-  const id = `expense-${safeBusinessDate}-${Date.parse(createdAt) || Date.now()}`;
+  const normalizedStoreId = normalizeStoreId(storeId);
+  const id = `expense-${normalizedStoreId}-${safeBusinessDate}-${Date.parse(createdAt) || Date.now()}`;
 
   return normalizeOperatingExpense({
     amount,
@@ -138,6 +144,7 @@ export const createOperatingExpense = ({
     note,
     paidBy,
     paymentMethod,
+    storeId: normalizedStoreId,
   });
 };
 

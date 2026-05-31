@@ -47,6 +47,14 @@ type AuditEventInput = Omit<AuditEvent, 'actorEmail' | 'createdAt' | 'deviceId' 
   riskLevel?: 'high' | 'normal';
 };
 
+export type CriticalAuditEvent = AuditEvent & {
+  sourceAuditEventId?: string;
+};
+
+type SupabaseCriticalAuditEvent = SupabaseAuditEvent & {
+  source_audit_event_id?: string | null;
+};
+
 const fromSupabaseAuditEvent = (event: SupabaseAuditEvent): AuditEvent => ({
   action: event.action,
   actorEmail: event.actor_email,
@@ -72,6 +80,16 @@ const toSupabaseAuditEvent = (event: AuditEvent) => ({
   metadata: event.metadata ?? {},
   risk_level: event.riskLevel,
   session_id: event.sessionId ?? null,
+});
+
+const fromSupabaseCriticalAuditEvent = (event: SupabaseCriticalAuditEvent): CriticalAuditEvent => ({
+  ...fromSupabaseAuditEvent(event),
+  sourceAuditEventId: event.source_audit_event_id ?? undefined,
+});
+
+const toSupabaseCriticalAuditEvent = (event: AuditEvent) => ({
+  ...toSupabaseAuditEvent(event),
+  source_audit_event_id: event.id,
 });
 
 const createAuditEventId = () => {
@@ -114,6 +132,42 @@ export const loadAuditEvents = async () => {
   return readJsonStorage<AuditEvent[]>(AUDIT_STORAGE_KEY, []);
 };
 
+export const loadCriticalAuditEvents = async () => {
+  if (isSupabaseConfigured()) {
+    try {
+      const rows = await supabaseFetch<SupabaseCriticalAuditEvent[]>(
+        'admin_critical_audit_events?select=*&order=created_at.desc&limit=120',
+      );
+      return rows.map(fromSupabaseCriticalAuditEvent);
+    } catch {
+      // Critical audit is remote-first; normal audit remains the local fallback.
+    }
+  }
+
+  return [] satisfies CriticalAuditEvent[];
+};
+
+const mirrorCriticalAuditEvent = async (event: AuditEvent) => {
+  if (!isSupabaseConfigured() || event.riskLevel !== 'high') {
+    return;
+  }
+
+  const criticalEvent = toSupabaseCriticalAuditEvent(event);
+
+  await supabaseFetch('rpc/record_admin_critical_audit_event', {
+    method: 'POST',
+    body: {
+      event_input: criticalEvent,
+    },
+  }).catch(() =>
+    supabaseFetch('admin_critical_audit_events', {
+      method: 'POST',
+      headers: { Prefer: 'return=minimal' },
+      body: criticalEvent,
+    }).catch(() => undefined),
+  );
+};
+
 export const recordAuditEvent = async (event: AuditEventInput) => {
   const session = await loadSupabaseSession();
   const deviceId = event.deviceId ?? (await loadAdminDeviceId());
@@ -136,7 +190,14 @@ export const recordAuditEvent = async (event: AuditEventInput) => {
       headers: { Prefer: 'return=minimal' },
       body: toSupabaseAuditEvent(nextEvent),
     }).catch(() => undefined);
+    await mirrorCriticalAuditEvent(nextEvent);
   }
 
   return nextEvent;
 };
+
+export const recordCriticalAuditEvent = async (event: AuditEventInput) =>
+  recordAuditEvent({
+    ...event,
+    riskLevel: 'high',
+  });

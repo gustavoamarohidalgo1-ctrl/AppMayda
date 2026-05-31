@@ -1,9 +1,53 @@
 export type RealtimeTable =
+  | 'admin_permission_overrides'
+  | 'admin_presence'
+  | 'admin_record_locks'
+  | 'admin_remote_config'
+  | 'admin_rpc_action_receipts'
+  | 'admin_users'
+  | 'approval_requests'
+  | 'audit_events'
+  | 'cash_closures'
+  | 'cash_shifts'
+  | 'digital_payment_ledger'
+  | 'inventory_lots'
+  | 'inventory_purchases'
   | 'orders'
+  | 'order_claims'
   | 'order_courier_history'
   | 'order_payment_history'
   | 'order_status_history'
-  | 'products';
+  | 'operating_expenses'
+  | 'products'
+  | 'pos_receipts'
+  | 'report_snapshots'
+  | 'stock_movements';
+
+export const adminRealtimeTables = [
+  'orders',
+  'order_status_history',
+  'order_courier_history',
+  'order_payment_history',
+  'products',
+  'approval_requests',
+  'order_claims',
+  'stock_movements',
+  'cash_closures',
+  'cash_shifts',
+  'inventory_purchases',
+  'inventory_lots',
+  'operating_expenses',
+  'digital_payment_ledger',
+  'pos_receipts',
+  'admin_presence',
+  'admin_record_locks',
+  'admin_remote_config',
+  'report_snapshots',
+  'admin_permission_overrides',
+  'admin_users',
+  'audit_events',
+  'admin_rpc_action_receipts',
+] as const satisfies readonly RealtimeTable[];
 
 export type RealtimeMessage = {
   event?: string;
@@ -94,3 +138,15 @@ export const isRealtimePostgresChangeMessage = (
   message: RealtimeMessage | null,
   table: RealtimeTable,
 ) => message?.event === 'postgres_changes' && message.payload?.data?.table === table;
+
+export const getRealtimePostgresChangeTable = (
+  message: RealtimeMessage | null,
+): RealtimeTable | null => {
+  if (message?.event !== 'postgres_changes') {
+    return null;
+  }
+
+  const table = message.payload?.data?.table;
+
+  return adminRealtimeTables.includes(table as RealtimeTable) ? table as RealtimeTable : null;
+};

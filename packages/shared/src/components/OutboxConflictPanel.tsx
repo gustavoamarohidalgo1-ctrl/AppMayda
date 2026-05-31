@@ -2,22 +2,15 @@ import { AlertCircle, CheckCircle2, Edit3, RefreshCw, Trash2 } from 'lucide-reac
 import { StyleSheet, Text, View } from 'react-native';
 
 import { colors } from '../theme/colors';
-import type { OutboxConflictResolution, OutboxEntry } from '../utils/outbox';
+import {
+  getOutboxActionLabel,
+  getOutboxStatusLabel,
+  getOutboxStatusTone,
+  sortOutboxEntriesForDisplay,
+  type OutboxConflictResolution,
+  type OutboxEntry,
+} from '../utils/outbox';
 import { Badge, Button, Card, EmptyState, SectionHeader, StatTile } from './ui';
-
-const actionLabels: Record<string, string> = {
-  admin_cash_close: 'Cierre de caja',
-  admin_courier_assignment: 'Asignacion de repartidor',
-  admin_customer_note: 'Nota de cliente',
-  admin_order_status_change: 'Estado de pedido',
-  admin_payment_status_change: 'Estado de pago',
-  admin_product_patch: 'Edicion de producto',
-  admin_product_upsert: 'Producto nuevo',
-  admin_purchase_entry: 'Entrada de mercaderia',
-  admin_stock_adjustment: 'Ajuste de stock',
-  customer_order_create: 'Pedido cliente',
-  customer_payment_proof_upload: 'Comprobante de pago',
-};
 
 const formatConflictDate = (value?: string) => {
   if (!value) {
@@ -38,6 +31,25 @@ const formatConflictDate = (value?: string) => {
   });
 };
 
+const formatSnapshot = (snapshot: unknown) => {
+  if (!snapshot) {
+    return 'Sin datos';
+  }
+
+  if (typeof snapshot === 'string') {
+    return snapshot;
+  }
+
+  if (typeof snapshot !== 'object') {
+    return String(snapshot);
+  }
+
+  return Object.entries(snapshot as Record<string, unknown>)
+    .slice(0, 5)
+    .map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : String(value)}`)
+    .join(' · ');
+};
+
 export function OutboxConflictPanel({
   entries,
   isResolvingId,
@@ -49,13 +61,16 @@ export function OutboxConflictPanel({
 }) {
   const conflictEntries = entries.filter((entry) => entry.status === 'conflict');
   const failedEntries = entries.filter((entry) => entry.status === 'failed');
+  const actionableEntries = sortOutboxEntriesForDisplay(
+    entries.filter((entry) => entry.status === 'conflict' || entry.status === 'failed'),
+  );
 
   return (
     <View style={styles.panel}>
       <SectionHeader
-        title="Resolucion de conflictos"
-        caption="Acciones locales que Supabase rechazo o necesita revisar"
-        action={<Badge label={`${conflictEntries.length} conflictos`} tone={conflictEntries.length > 0 ? 'red' : 'green'} />}
+        title="Bandeja de conflictos"
+        caption="Acciones locales que Supabase rechazo, fallo o necesita decision operativa"
+        action={<Badge label={`${actionableEntries.length} revisar`} tone={actionableEntries.length > 0 ? 'red' : 'green'} />}
       />
 
       <View style={styles.statGrid}>
@@ -71,44 +86,64 @@ export function OutboxConflictPanel({
         />
         <StatTile
           icon={<CheckCircle2 color={colors.primary} size={16} strokeWidth={2.6} />}
-          label="Outbox total"
-          value={String(entries.length)}
+          label="Pendientes"
+          value={String(actionableEntries.length)}
         />
       </View>
 
-      {conflictEntries.length === 0 ? (
+      {actionableEntries.length === 0 ? (
         <Card>
           <EmptyState
             icon={<CheckCircle2 color={colors.primary} size={24} strokeWidth={2.6} />}
             title="Sin conflictos"
-            text="Las acciones pendientes no tienen conflictos de servidor."
+            text="No hay fallas ni conflictos pendientes de decision."
           />
         </Card>
       ) : (
         <View style={styles.list}>
-          {conflictEntries.slice(0, 6).map((entry) => {
+          {actionableEntries.slice(0, 8).map((entry) => {
             const isResolving = isResolvingId === entry.id;
 
             return (
               <Card key={entry.id}>
                 <View style={styles.conflictHeader}>
                   <View style={styles.conflictCopy}>
-                    <Text style={styles.conflictTitle}>{actionLabels[entry.actionType] ?? entry.actionType}</Text>
+                    <Text style={styles.conflictTitle}>{getOutboxActionLabel(entry.actionType)}</Text>
                     <Text style={styles.conflictMeta}>
-                      {entry.entityId} · {formatConflictDate(entry.lastAttemptAt ?? entry.updatedAt)}
+                      Entidad {entry.entityId} · intentos {entry.attemptCount} · {formatConflictDate(entry.lastAttemptAt ?? entry.updatedAt)}
                     </Text>
                   </View>
-                  <Badge label="Conflicto" tone="red" />
+                  <Badge label={getOutboxStatusLabel(entry.status)} tone={getOutboxStatusTone(entry.status)} />
                 </View>
 
                 <Text style={styles.conflictReason}>
-                  {entry.conflictReason ?? entry.lastError ?? 'Supabase rechazo esta accion.'}
+                  {entry.conflictReason ?? entry.lastError ?? 'Supabase rechazo esta accion o no respondio correctamente.'}
                 </Text>
+
+                <View style={styles.diffGrid}>
+                  <View style={styles.diffBox}>
+                    <Text style={styles.diffLabel}>Local</Text>
+                    <Text numberOfLines={3} style={styles.diffText}>
+                      {formatSnapshot(entry.localSnapshot ?? entry.payload)}
+                    </Text>
+                  </View>
+                  <View style={styles.diffBox}>
+                    <Text style={styles.diffLabel}>Remoto</Text>
+                    <Text numberOfLines={3} style={styles.diffText}>
+                      {formatSnapshot(entry.remoteSnapshot ?? entry.conflictReason ?? entry.lastError)}
+                    </Text>
+                    {entry.remoteActor || entry.remoteUpdatedAt ? (
+                      <Text numberOfLines={1} style={styles.diffMeta}>
+                        {entry.remoteActor ?? 'actor remoto'} · {formatConflictDate(entry.remoteUpdatedAt)}
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
 
                 <View style={styles.actionGrid}>
                   <Button
                     icon={<CheckCircle2 color="#ffffff" size={15} strokeWidth={2.6} />}
-                    label="Usar local"
+                    label="Conservar local"
                     disabled={isResolving}
                     style={styles.actionButton}
                     onPress={() => onResolve(entry, 'use_local')}
@@ -131,7 +166,7 @@ export function OutboxConflictPanel({
                   />
                   <Button
                     icon={<Trash2 color={colors.danger} size={15} strokeWidth={2.6} />}
-                    label="Descartar"
+                    label="Conservar remoto"
                     disabled={isResolving}
                     style={styles.actionButton}
                     variant="danger"
@@ -183,6 +218,38 @@ const styles = StyleSheet.create({
     color: colors.ink,
     fontSize: 14,
     fontWeight: '900',
+  },
+  diffBox: {
+    backgroundColor: colors.surfaceWarm,
+    borderColor: colors.border,
+    borderRadius: 8,
+    borderWidth: 1,
+    flex: 1,
+    gap: 4,
+    minWidth: 160,
+    padding: 10,
+  },
+  diffGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+  },
+  diffLabel: {
+    color: colors.ink,
+    fontSize: 11,
+    fontWeight: '900',
+  },
+  diffMeta: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  diffText: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '700',
+    lineHeight: 16,
   },
   list: {
     gap: 10,

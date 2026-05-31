@@ -1,16 +1,25 @@
 import { DEFAULT_DELIVERY_ZONE_ID } from '../config/business';
 import type {
-  CheckoutForm,
-  DeliveryMethod,
   OrderStatus,
   OrderSyncStatus,
-  PaymentMethod,
   PaymentStatus,
 } from '../types/shop';
 import { createCustomerOrderRpcInput } from '../utils/customerOrderPayload';
+import {
+  createFallbackOrderFromRemote,
+  fromSupabaseCustomerOrder,
+  getFirstCustomerOrderCreateResult,
+  getOrderSubtotal,
+  reconcileCustomerOrderCreateSync,
+  type CustomerOrderCreateRpcResponse,
+  type SavedOrder,
+  type SupabaseCustomerOrderStatus,
+} from '../utils/customerOrderSync';
 import { normalizePaymentStatus } from '../utils/paymentStatus';
 import { getReadableSyncError, isRetryableCustomerOrderSyncError } from '../utils/syncCenter';
-import { upsertOutboxEntry } from './outboxService';
+import { normalizeStoreId } from '../utils/multiStore';
+import { removeOutboxEntriesForEntityAction, upsertOutboxEntry } from './outboxService';
+import { createPaymentProofUploadKey } from './paymentProofService';
 import { reserveLocalProductStock } from './productService';
 import { isSupabaseConfigured, supabaseFetch } from './supabaseClient';
 import { readJsonStorage, writeJsonStorage } from './storageService';
@@ -18,119 +27,38 @@ import { appendSyncEvent } from './syncCenterService';
 
 const ORDER_STORAGE_KEY = '@appmayda/customer-orders';
 
-export type PaymentProofUploadStatus = 'failed' | 'queued' | 'uploaded' | 'uploading';
+export type {
+  CustomerOrderCreateRpcResponse,
+  PaymentProofUploadStatus,
+  SavedOrder,
+  SupabaseCustomerOrderStatus,
+} from '../utils/customerOrderSync';
 
-export type SavedOrder = {
-  id: string;
-  createdAt: string;
-  customer: CheckoutForm;
-  couponCode?: string;
-  deliveryMethod: DeliveryMethod;
-  deliveryFee?: number;
-  discount?: number;
-  paymentMethod: PaymentMethod;
-  paymentProofFileName?: string;
-  paymentProofLocalUri?: string;
-  paymentProofMimeType?: string;
-  paymentOperationNumber?: string;
-  paymentProofImageUrl?: string;
-  paymentProofSubmittedAt?: string;
-  paymentProofUploadStatus?: PaymentProofUploadStatus;
-  paymentStatus: PaymentStatus;
-  status: OrderStatus;
-  subtotal?: number;
-  lastSyncAttemptAt?: string;
-  syncError?: string;
-  syncStatus?: OrderSyncStatus;
-  total: number;
-  items: Array<{
-    productId: string;
-    productName: string;
-    quantity: number;
-    price: number;
-  }>;
-};
+export const markCustomerOrderCreateSynced = async ({
+  orderId,
+  remoteOrders,
+  syncedAt,
+}: {
+  orderId: string;
+  remoteOrders: CustomerOrderCreateRpcResponse;
+  syncedAt?: string;
+}) => {
+  const remoteOrder = getFirstCustomerOrderCreateResult(remoteOrders);
 
-type SupabaseCustomerOrderStatus = {
-  address_reference?: string | null;
-  client_created_at?: string | null;
-  created_at: string;
-  customer_address?: string | null;
-  customer_name?: string | null;
-  customer_phone?: string | null;
-  delivery_method: DeliveryMethod;
-  delivery_fee?: number | null;
-  delivery_zone_id?: string | null;
-  delivery_window?: string | null;
-  discount_amount?: number | null;
-  id: string;
-  items: Array<{
-    price: number;
-    product_id: string;
-    product_name: string;
-    quantity: number;
-  }>;
-  note?: string | null;
-  payment_method: PaymentMethod;
-  payment_operation_number?: string | null;
-  payment_proof_image_url?: string | null;
-  payment_proof_submitted_at?: string | null;
-  payment_status?: PaymentStatus | null;
-  payment_timing?: CheckoutForm['paymentTiming'] | null;
-  status: OrderStatus;
-  subtotal?: number | null;
-  total: number;
-};
+  if (!remoteOrder) {
+    throw new Error('Order could not be confirmed.');
+  }
 
-const getOrderSubtotal = (order: SavedOrder) =>
-  order.subtotal ?? order.items.reduce((total, item) => total + item.price * item.quantity, 0);
+  const storedOrders = await loadSavedOrders();
+  const { nextOrders, syncedOrder } = reconcileCustomerOrderCreateSync({
+    orderId,
+    remoteOrder,
+    storedOrders,
+    syncedAt,
+  });
 
-const fromSupabaseCustomerOrder = (
-  fallbackOrder: SavedOrder,
-  remoteOrder: SupabaseCustomerOrderStatus,
-): SavedOrder => {
-  const remotePaymentProofImageUrl = remoteOrder.payment_proof_image_url ?? undefined;
-
-  return {
-    ...fallbackOrder,
-    customer: {
-      ...fallbackOrder.customer,
-      address: remoteOrder.customer_address ?? fallbackOrder.customer.address,
-      addressReference: remoteOrder.address_reference ?? fallbackOrder.customer.addressReference ?? '',
-      deliveryZoneId: remoteOrder.delivery_zone_id ?? fallbackOrder.customer.deliveryZoneId ?? DEFAULT_DELIVERY_ZONE_ID,
-      deliveryWindow: remoteOrder.delivery_window ?? fallbackOrder.customer.deliveryWindow ?? 'Lo antes posible',
-      name: remoteOrder.customer_name ?? fallbackOrder.customer.name,
-      note: remoteOrder.note ?? fallbackOrder.customer.note,
-      paymentTiming: remoteOrder.payment_timing ?? fallbackOrder.customer.paymentTiming ?? 'onDelivery',
-      phone: remoteOrder.customer_phone ?? fallbackOrder.customer.phone,
-    },
-    createdAt: remoteOrder.client_created_at ?? remoteOrder.created_at,
-    deliveryMethod: remoteOrder.delivery_method,
-    deliveryFee: Number(remoteOrder.delivery_fee ?? fallbackOrder.deliveryFee ?? 0),
-    discount: Number(remoteOrder.discount_amount ?? fallbackOrder.discount ?? 0),
-    id: remoteOrder.id,
-    items: remoteOrder.items.map((item) => ({
-      price: Number(item.price),
-      productId: item.product_id,
-      productName: item.product_name,
-      quantity: item.quantity,
-    })),
-    paymentMethod: remoteOrder.payment_method,
-    paymentOperationNumber: remoteOrder.payment_operation_number ?? fallbackOrder.paymentOperationNumber,
-    paymentProofImageUrl: remotePaymentProofImageUrl ?? fallbackOrder.paymentProofImageUrl,
-    paymentProofLocalUri: remotePaymentProofImageUrl ? undefined : fallbackOrder.paymentProofLocalUri,
-    paymentProofSubmittedAt: remoteOrder.payment_proof_submitted_at ?? fallbackOrder.paymentProofSubmittedAt,
-    paymentProofUploadStatus: remotePaymentProofImageUrl ? 'uploaded' : fallbackOrder.paymentProofUploadStatus,
-    paymentStatus: normalizePaymentStatus(
-      remoteOrder.payment_status,
-      remoteOrder.payment_method,
-      remoteOrder.payment_timing ?? fallbackOrder.customer.paymentTiming,
-    ),
-    status: remoteOrder.status,
-    subtotal: Number(remoteOrder.subtotal ?? fallbackOrder.subtotal ?? getOrderSubtotal(fallbackOrder)),
-    syncStatus: 'synced',
-    total: Number(remoteOrder.total),
-  };
+  await persistLocalOrders(nextOrders);
+  return syncedOrder;
 };
 
 const upsertStoredOrder = async (order: SavedOrder) => {
@@ -173,6 +101,7 @@ const saveLocalOrderDraft = async (
     await reserveLocalProductStock(order.items, {
       enforceAvailability: enforceStock,
       orderId: order.id,
+      storeId: order.storeId,
     });
   }
 
@@ -256,6 +185,7 @@ export const loadSavedOrders = async () => {
     lastSyncAttemptAt: order.lastSyncAttemptAt,
     paymentStatus: normalizePaymentStatus(order.paymentStatus, order.paymentMethod, order.customer.paymentTiming),
     paymentProofFileName: order.paymentProofFileName,
+    paymentProofUploadKey: order.paymentProofUploadKey,
     paymentOperationNumber: order.paymentOperationNumber,
     paymentProofImageUrl: order.paymentProofImageUrl,
     paymentProofLocalUri: order.paymentProofLocalUri,
@@ -264,6 +194,7 @@ export const loadSavedOrders = async () => {
     paymentProofUploadStatus: order.paymentProofUploadStatus,
     syncError: order.syncError,
     status: order.status ?? 'pending',
+    storeId: normalizeStoreId(order.storeId),
     subtotal: order.subtotal ?? getOrderSubtotal(order),
     syncStatus: order.syncStatus ?? 'synced',
   })) satisfies SavedOrder[];
@@ -274,12 +205,15 @@ export const enqueuePaymentProofUpload = async (order: SavedOrder) => {
     return;
   }
 
+  const idempotencyKey = order.paymentProofUploadKey ?? createPaymentProofUploadKey(order.id);
+
   await upsertOutboxEntry({
     actionType: 'customer_payment_proof_upload',
     entityId: order.id,
     payload: {
       fileName: order.paymentProofFileName,
       customerPhone: order.customer.phone,
+      idempotencyKey,
       localUri: order.paymentProofLocalUri,
       mimeType: order.paymentProofMimeType,
       orderId: order.id,
@@ -364,36 +298,13 @@ export const lookupCustomerOrderStatus = async (orderId: string, phone: string) 
     throw new Error('Order not found.');
   }
 
+  const remoteFallbackOrder = createFallbackOrderFromRemote(remoteOrder);
   const fallbackOrder: SavedOrder = {
-    createdAt: remoteOrder.client_created_at ?? remoteOrder.created_at,
+    ...remoteFallbackOrder,
     customer: {
-      address: remoteOrder.customer_address ?? '',
-      addressReference: remoteOrder.address_reference ?? '',
-      deliveryZoneId: remoteOrder.delivery_zone_id ?? DEFAULT_DELIVERY_ZONE_ID,
-      deliveryWindow: remoteOrder.delivery_window ?? 'Lo antes posible',
-      name: remoteOrder.customer_name ?? 'Cliente',
-      note: remoteOrder.note ?? '',
-      paymentTiming: remoteOrder.payment_timing ?? 'onDelivery',
+      ...remoteFallbackOrder.customer,
       phone: remoteOrder.customer_phone ?? normalizedPhone,
     },
-    deliveryFee: Number(remoteOrder.delivery_fee ?? 0),
-    deliveryMethod: remoteOrder.delivery_method,
-    discount: Number(remoteOrder.discount_amount ?? 0),
-    id: remoteOrder.id,
-    items: [],
-    paymentMethod: remoteOrder.payment_method,
-    paymentOperationNumber: remoteOrder.payment_operation_number ?? undefined,
-    paymentProofImageUrl: remoteOrder.payment_proof_image_url ?? undefined,
-    paymentProofSubmittedAt: remoteOrder.payment_proof_submitted_at ?? undefined,
-    paymentStatus: normalizePaymentStatus(
-      remoteOrder.payment_status,
-      remoteOrder.payment_method,
-      remoteOrder.payment_timing ?? 'onDelivery',
-    ),
-    status: remoteOrder.status,
-    subtotal: Number(remoteOrder.subtotal ?? 0),
-    syncStatus: 'synced',
-    total: Number(remoteOrder.total),
   };
   const nextOrder = fromSupabaseCustomerOrder(fallbackOrder, remoteOrder);
 
@@ -440,12 +351,17 @@ export const flushQueuedOrders = async () => {
         throw new Error('Order could not be confirmed.');
       }
 
-      const syncedOrder: SavedOrder = {
-        ...fromSupabaseCustomerOrder(order, confirmedOrder),
-        lastSyncAttemptAt: new Date().toISOString(),
-        syncError: undefined,
-      };
-      nextOrders = nextOrders.map((savedOrder) => (savedOrder.id === order.id ? syncedOrder : savedOrder));
+      const reconciliation = reconcileCustomerOrderCreateSync({
+        orderId: order.id,
+        remoteOrder: confirmedOrder,
+        storedOrders: nextOrders,
+        syncedAt: new Date().toISOString(),
+      });
+      nextOrders = reconciliation.nextOrders;
+      await removeOutboxEntriesForEntityAction({
+        actionType: 'customer_order_create',
+        entityId: order.id,
+      }).catch(() => undefined);
       await appendSyncEvent({
         domain: 'customer-orders',
         entityId: order.id,

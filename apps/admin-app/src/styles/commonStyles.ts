@@ -216,6 +216,73 @@ export const commonStyles = {
       fontSize: 13,
       fontWeight: '900',
     },
+  storeScopeBar: {
+      alignItems: 'center',
+      backgroundColor: '#f8fafc',
+      borderBottomColor: '#e2e8f0',
+      borderBottomWidth: 1,
+      flexDirection: 'row',
+      gap: 10,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+    },
+  storeScopeLabel: {
+      alignItems: 'center',
+      flexDirection: 'row',
+      gap: 8,
+      minWidth: 108,
+    },
+  storeScopeCopy: {
+      flexShrink: 1,
+    },
+  storeScopeTitle: {
+      color: '#0f172a',
+      fontSize: 12,
+      fontWeight: '900',
+    },
+  storeScopeMeta: {
+      color: '#64748b',
+      fontSize: 10,
+      fontWeight: '800',
+      marginTop: 1,
+    },
+  storeScopeOptions: {
+      gap: 8,
+      paddingRight: 4,
+    },
+  storeScopeOption: {
+      backgroundColor: '#ffffff',
+      borderColor: '#cbd5e1',
+      borderRadius: 8,
+      borderWidth: 1,
+      minWidth: 118,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+    },
+  storeScopeOptionActive: {
+      backgroundColor: '#0f766e',
+      borderColor: '#0f766e',
+    },
+  storeScopeOptionDisabled: {
+      opacity: 0.48,
+    },
+  storeScopeOptionText: {
+      color: '#0f172a',
+      fontSize: 12,
+      fontWeight: '900',
+    },
+  storeScopeOptionTextActive: {
+      color: '#ffffff',
+    },
+  storeScopeOptionMeta: {
+      color: '#64748b',
+      fontSize: 10,
+      fontWeight: '800',
+      marginTop: 2,
+    },
+  storeScopeOptionMetaActive: {
+      color: '#ccfbf1',
+    },
   content: {
       flex: 1,
     },
@@ -482,6 +549,32 @@ export const commonStyles = {
       backgroundColor: '#f1f5f9',
       borderColor: '#e2e8f0',
     },
+  filterWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginBottom: 10,
+    },
+  filterChip: {
+      backgroundColor: '#f8fafc',
+      borderColor: '#cbd5e1',
+      borderRadius: 8,
+      borderWidth: 1,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+    },
+  filterChipActive: {
+      backgroundColor: '#0f766e',
+      borderColor: '#0f766e',
+    },
+  filterChipText: {
+      color: '#334155',
+      fontSize: 12,
+      fontWeight: '900',
+    },
+  filterChipTextActive: {
+      color: '#ffffff',
+    },
   notificationActionText: {
       color: '#0f172a',
       fontSize: 11,
@@ -624,6 +717,11 @@ export const commonStyles = {
       fontSize: 12,
       fontWeight: '900',
     },
+  paymentActionStack: {
+      alignItems: 'stretch',
+      gap: 7,
+      minWidth: 104,
+    },
   backupGuideStep: {
       alignItems: 'center',
       flexDirection: 'row',
@@ -721,6 +819,9 @@ export const commonStyles = {
     },
   listStack: {
       gap: 12,
+    },
+  adminListSeparator: {
+      height: 12,
     },
   loadingHero: {
       backgroundColor: '#e2e8f0',

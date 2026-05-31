@@ -1,10 +1,15 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { categories as fallbackCategories, products as fallbackProducts } from '@appmayda/shared/catalog';
+import {
+  AppErrorBoundary,
+  type AppErrorBoundaryContext,
+} from '@appmayda/shared/customer';
 import { useCart } from '@appmayda/shared/customer';
 import { useCheckoutFlow } from '@appmayda/shared/customer';
 import { useNetworkStatus } from '@appmayda/shared/customer';
 import { type SavedOrder } from '@appmayda/shared/customer';
+import { createErrorBoundaryMetadata } from '@appmayda/shared/customer';
 import { recordAppErrorEvent } from '@appmayda/shared/customer';
 import {
   type PromotionSettings,
@@ -40,7 +45,18 @@ export type { CustomerStyles } from './src/styles/customerStyles';
 
 type Screen = CustomerScreen;
 
-export default function App() {
+const recordCustomerBoundaryError = async (error: Error, context: AppErrorBoundaryContext) => {
+  await recordAppErrorEvent({
+    action: 'customer_error_boundary_caught',
+    appSurface: context.appSurface,
+    error,
+    metadata: createErrorBoundaryMetadata(context),
+    screen: context.screen,
+    severity: 'fatal',
+  });
+};
+
+function CustomerAppContent() {
   const { isOffline } = useNetworkStatus();
   const [screen, setScreen] = useState<Screen>('catalog');
   const [catalogCategories, setCatalogCategories] = useState(fallbackCategories);
@@ -53,40 +69,7 @@ export default function App() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [savedCustomerAddresses, setSavedCustomerAddresses] = useState<CustomerAddress[]>([]);
   const [replacementRequestItems, setReplacementRequestItems] = useState<OrderItemSnapshot[]>([]);
-  const recordCustomerError = async (
-    error: unknown,
-    {
-      action,
-      entityId,
-      entityType,
-      metadata,
-      severity = 'error',
-    }: {
-      action: string;
-      entityId?: string;
-      entityType?: string;
-      metadata?: Record<string, string | number | boolean | null>;
-      severity?: 'error' | 'fatal' | 'warning';
-    },
-  ) => {
-    await recordAppErrorEvent({
-      action,
-      appSurface: 'customer',
-      entityId,
-      entityType,
-      error,
-      metadata: {
-        isOffline,
-        paymentMethod,
-        screen,
-        ...metadata,
-      },
-      screen,
-      severity,
-    }).catch(() => undefined);
-  };
   const {
-    cart,
     cartCount,
     cartItems,
     cartProductIds,
@@ -128,6 +111,49 @@ export default function App() {
   const [lastSubmittedOrder, setLastSubmittedOrder] = useState<SavedOrder | null>(null);
   const [catalogError, setCatalogError] = useState('');
   const [syncEvents, setSyncEvents] = useState<SyncEvent[]>([]);
+  const customerErrorContextRef = useRef({ isOffline, paymentMethod, screen });
+
+  useEffect(() => {
+    customerErrorContextRef.current = { isOffline, paymentMethod, screen };
+  }, [isOffline, paymentMethod, screen]);
+
+  const recordCustomerError = useCallback(
+    async (
+      error: unknown,
+      {
+        action,
+        entityId,
+        entityType,
+        metadata,
+        severity = 'error',
+      }: {
+        action: string;
+        entityId?: string;
+        entityType?: string;
+        metadata?: Record<string, string | number | boolean | null>;
+        severity?: 'error' | 'fatal' | 'warning';
+      },
+    ) => {
+      const errorContext = customerErrorContextRef.current;
+
+      await recordAppErrorEvent({
+        action,
+        appSurface: 'customer',
+        entityId,
+        entityType,
+        error,
+        metadata: {
+          isOffline: errorContext.isOffline,
+          paymentMethod: errorContext.paymentMethod,
+          screen: errorContext.screen,
+          ...metadata,
+        },
+        screen: errorContext.screen,
+        severity,
+      }).catch(() => undefined);
+    },
+    [],
+  );
   const { storeStatus } = useCustomerBootstrap({
     hydrateCartFromStorage,
     hydrateEmptyCart,
@@ -392,5 +418,19 @@ export default function App() {
         />
       }
     />
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary
+      appSurface="customer"
+      fallbackMessage="Ya registramos el error. Intenta cargar la tienda otra vez."
+      fallbackTitle="La tienda necesita recargarse"
+      screen="customer-root"
+      onError={recordCustomerBoundaryError}
+    >
+      <CustomerAppContent />
+    </AppErrorBoundary>
   );
 }

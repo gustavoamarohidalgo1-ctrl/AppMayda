@@ -10,20 +10,24 @@ import type { StrongConfirmationRequest } from '../../types/admin';
 export function StrongConfirmationModal({
   input,
   onChangeInput,
+  onChangeReason,
   onClose,
   onConfirm,
+  reason,
   request,
 }: {
   input: string;
   onChangeInput: (value: string) => void;
+  onChangeReason: (value: string) => void;
   onClose: () => void;
   onConfirm: () => void;
+  reason: string;
   request: StrongConfirmationRequest | null;
 }) {
   return (
     <Modal visible={request !== null} animationType="fade" transparent>
       <View style={styles.modalOverlay}>
-        <View style={styles.confirmationCard}>
+        <View testID="strong-confirmation-modal" style={styles.confirmationCard}>
           {request ? (
             <>
               <View style={styles.confirmationIcon}>
@@ -31,11 +35,25 @@ export function StrongConfirmationModal({
               </View>
               <Text style={styles.confirmationTitle}>{request.title}</Text>
               <Text style={styles.confirmationText}>{request.message}</Text>
+              {request.requiresOwnerApproval ? (
+                <Text style={styles.confirmationText}>Aprobacion del dueno requerida.</Text>
+              ) : null}
               <Text style={styles.confirmationPhrase}>{request.phrase}</Text>
+              {request.reasonRequired ? (
+                <AdminField
+                  label={request.reasonLabel ?? 'Motivo'}
+                  multiline
+                  placeholder={`Minimo ${request.minimumReasonLength ?? 12} caracteres`}
+                  testID="strong-confirmation-reason-input"
+                  value={reason}
+                  onChangeText={onChangeReason}
+                />
+              ) : null}
               <AdminField
                 autoCapitalize="characters"
                 label="Confirmacion"
                 placeholder={request.phrase}
+                testID="strong-confirmation-input"
                 value={input}
                 onChangeText={onChangeInput}
               />
@@ -43,7 +61,7 @@ export function StrongConfirmationModal({
                 <Pressable style={styles.secondaryAction} onPress={onClose}>
                   <Text style={styles.secondaryActionText}>Cancelar</Text>
                 </Pressable>
-                <Pressable style={styles.confirmationDangerButton} onPress={onConfirm}>
+                <Pressable testID="strong-confirmation-submit-button" style={styles.confirmationDangerButton} onPress={onConfirm}>
                   <Trash2 color="#ffffff" size={15} strokeWidth={2.5} />
                   <Text style={styles.confirmationDangerText}>Confirmar</Text>
                 </Pressable>

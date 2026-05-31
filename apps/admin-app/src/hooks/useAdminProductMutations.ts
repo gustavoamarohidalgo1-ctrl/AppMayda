@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import { Alert } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
 import type { Dispatch, SetStateAction } from 'react';
 
 import {
@@ -7,16 +9,24 @@ import {
   type Category,
   type Product,
   type StockMovement,
+  buildCriticalApprovalRequirement,
   buildStrongConfirmationPhrase,
+  cleanupOrphanProductImages,
   createPurchaseEntry,
+  evaluateProductPricing,
   exportTextFile,
+  formatCurrency,
+  normalizeStoreId,
   recordStockMovement,
   savePurchaseEntry,
+  shouldRequireLargeStockAdjustmentApproval,
   syncAdminStockAdjustment,
+  uploadProductImage,
+  normalizeBarcode,
+  validateBarcode,
 } from '@appmayda/shared/admin';
 import {
   createProductId,
-  deleteProductById,
   saveProductPatch,
   saveProductRecord,
   saveProducts,
@@ -42,10 +52,13 @@ type UseAdminProductMutationsParams = {
   canEditProductStock: boolean;
   canEditProductVisibility: boolean;
   canExportProducts: boolean;
+  currentAdminEmail?: string;
+  currentStoreId: string;
   onRecordAudit: RecordAdminAudit;
   persistBackupRecord: (reason: string) => Promise<unknown>;
   productCsvDraft: string;
   productDraft: ProductDraft | null;
+  productExportRows?: Product[];
   products: Product[];
   requestStrongConfirmation: (request: StrongConfirmationRequest) => void;
   selectedProductIds: string[];
@@ -72,6 +85,7 @@ const emptyDraft: ProductDraft = {
   unit: 'unidad',
   tag: '',
   active: true,
+  barcode: '',
 };
 
 const createExportTimestamp = () => new Date().toISOString().replace(/[:.]/g, '-');
@@ -120,10 +134,13 @@ export function useAdminProductMutations({
   canEditProductStock,
   canEditProductVisibility,
   canExportProducts,
+  currentAdminEmail,
+  currentStoreId,
   onRecordAudit,
   persistBackupRecord,
   productCsvDraft,
   productDraft,
+  productExportRows,
   products,
   requestStrongConfirmation,
   selectedProductIds,
@@ -133,6 +150,8 @@ export function useAdminProductMutations({
   setSelectedProductIds,
   setStockMovements,
 }: UseAdminProductMutationsParams) {
+  const [isUploadingProductImage, setIsUploadingProductImage] = useState(false);
+
   const showProductConflictAlert = () => {
     Alert.alert(
       'Producto actualizado por otra sesion',
@@ -145,6 +164,7 @@ export function useAdminProductMutations({
     amount: number,
     reason = 'Ajuste manual de stock',
     sourceProducts = products,
+    skipLargeStockApproval = false,
   ) => {
     if (!canEditProductStock) {
       Alert.alert('Accion no permitida', 'Tu rol no puede modificar stock.');
@@ -164,6 +184,38 @@ export function useAdminProductMutations({
       return sourceProducts;
     }
 
+    if (
+      !skipLargeStockApproval &&
+      shouldRequireLargeStockAdjustmentApproval(currentProduct.stock, nextStock)
+    ) {
+      const approval = buildCriticalApprovalRequirement({
+        action: 'stock_adjustment_large',
+        currentLabel: String(currentProduct.stock),
+        nextLabel: String(nextStock),
+        targetLabel: currentProduct.name,
+      });
+
+      requestStrongConfirmation({
+        action: 'approve_stock_adjustment',
+        approvalRequirement: approval,
+        detail: approval.detail,
+        entityId: productId,
+        entityType: 'stock',
+        message: approval.message,
+        minimumReasonLength: approval.minimumReasonLength,
+        onConfirm: async () => {
+          await adjustStock(productId, amount, reason, sourceProducts, true);
+        },
+        phrase: buildStrongConfirmationPhrase('approve_stock_adjustment', currentProduct.name),
+        reasonLabel: 'Motivo del ajuste',
+        reasonRequired: approval.requiresReason,
+        requiresRemote: true,
+        requiresOwnerApproval: approval.requiresOwner,
+        title: approval.title,
+      });
+      return sourceProducts;
+    }
+
     const nextProducts = sourceProducts.map((product) =>
       product.id === productId ? { ...product, stock: nextStock } : product,
     );
@@ -176,6 +228,7 @@ export function useAdminProductMutations({
       quantity: realAmount,
       previousStock: currentProduct.stock,
       nextStock,
+      storeId: normalizeStoreId(currentProduct.storeId ?? currentStoreId),
       type: realAmount > 0 ? 'entry' : 'adjustment',
       reason,
     }, { syncRemote: false });
@@ -196,10 +249,18 @@ export function useAdminProductMutations({
         productName: currentProduct.name,
         quantityDelta: realAmount,
         reason,
+        storeId: normalizeStoreId(currentProduct.storeId ?? currentStoreId),
       });
     }
 
-    await onRecordAudit('stock_adjusted', 'stock', productId, `${currentProduct.name}: ${realAmount > 0 ? '+' : ''}${realAmount}`);
+    await onRecordAudit(
+      'stock_adjusted',
+      'stock',
+      productId,
+      `${currentProduct.name}: ${realAmount > 0 ? '+' : ''}${realAmount}`,
+      'normal',
+      { storeId: normalizeStoreId(currentProduct.storeId ?? currentStoreId) },
+    );
     return nextProducts;
   };
 
@@ -233,6 +294,7 @@ export function useAdminProductMutations({
       unit: product.unit,
       tag: product.tag ?? '',
       active: product.active,
+      barcode: product.barcode ?? '',
     });
   };
 
@@ -240,7 +302,84 @@ export function useAdminProductMutations({
     setProductDraft((current) => (current ? { ...current, [field]: value } : current));
   };
 
-  const saveProductDraft = async () => {
+  const pickProductImage = async () => {
+    if (!productDraft) {
+      return;
+    }
+
+    if (!canEditProductDetails && !canCreateProducts) {
+      Alert.alert('Accion no permitida', 'Tu rol no puede cambiar imagenes del catalogo.');
+      return;
+    }
+
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+    if (!permission.granted) {
+      Alert.alert('Permiso requerido', 'Autoriza acceso a fotos para subir imagenes de producto.');
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      allowsEditing: true,
+      aspect: [4, 3],
+      mediaTypes: ['images'],
+      quality: 0.82,
+      selectionLimit: 1,
+    });
+
+    if (result.canceled || !result.assets[0]) {
+      return;
+    }
+
+    const asset = result.assets[0];
+    const productId = productDraft.id ?? createProductId();
+
+    setIsUploadingProductImage(true);
+
+    try {
+      const imageUrl = await uploadProductImage({
+        fileName: asset.fileName,
+        fileSize: asset.fileSize,
+        mimeType: asset.mimeType,
+        productId,
+        uri: asset.uri,
+      });
+
+      setProductDraft((current) =>
+        current
+          ? {
+              ...current,
+              id: current.id ?? productId,
+              imageUrl,
+            }
+          : current,
+      );
+      await onRecordAudit(
+        'product_image_uploaded',
+        'product',
+        productId,
+        `${productDraft.name.trim() || productId}: imagen del catalogo subida`,
+        'normal',
+        {
+          file_name: asset.fileName ?? null,
+          file_size: asset.fileSize ?? null,
+          image_url: imageUrl,
+          mime_type: asset.mimeType ?? null,
+          storeId: currentStoreId,
+        },
+      );
+      await cleanupOrphanProductImages(24).catch(() => undefined);
+    } catch (error) {
+      Alert.alert(
+        'No se pudo subir la imagen',
+        error instanceof Error ? error.message : 'Valida formato, tamano y sesion de Supabase.',
+      );
+    } finally {
+      setIsUploadingProductImage(false);
+    }
+  };
+
+  const persistProductDraft = async (skipPriceApproval = false, skipStockApproval = false) => {
     if (!productDraft) {
       return;
     }
@@ -268,6 +407,7 @@ export function useAdminProductMutations({
     const draftOldPrice = productDraft.oldPrice.trim() && !Number.isNaN(oldPrice) ? oldPrice : undefined;
     const draftStock = Math.max(0, stock);
     const draftMinStock = Math.max(0, minStock);
+    const draftBarcode = normalizeBarcode(productDraft.barcode);
     const priceChanged = currentProduct
       ? currentProduct.price !== price ||
         currentProduct.cost !== draftCost ||
@@ -279,6 +419,19 @@ export function useAdminProductMutations({
 
     if (!currentProduct && !canCreateProducts) {
       Alert.alert('Accion no permitida', 'Solo el dueno puede crear productos nuevos.');
+      return;
+    }
+
+    if (draftBarcode && !validateBarcode(draftBarcode).valid) {
+      Alert.alert('Codigo invalido', 'Ingresa un EAN/UPC valido con digito verificador correcto.');
+      return;
+    }
+
+    if (
+      draftBarcode &&
+      products.some((product) => product.id !== currentProduct?.id && normalizeBarcode(product.barcode) === draftBarcode)
+    ) {
+      Alert.alert('Codigo duplicado', 'Ese codigo de barras ya esta asignado a otro producto.');
       return;
     }
 
@@ -314,8 +467,83 @@ export function useAdminProductMutations({
       tag: productDraft.tag.trim() || undefined,
       rating: currentProduct?.rating ?? 4.7,
       soldCount: currentProduct?.soldCount ?? 0,
+      storeId: normalizeStoreId(currentProduct?.storeId ?? currentStoreId),
       active: productDraft.active,
+      barcode: draftBarcode || undefined,
     };
+    const pricingSignal = evaluateProductPricing(nextProduct);
+
+    if (canEditProductPrice && pricingSignal.status === 'blocked') {
+      Alert.alert(
+        'Precio bloqueado por margen',
+        `El precio de ${nextProduct.name} queda por debajo del margen minimo. Precio minimo sugerido: ${formatCurrency(pricingSignal.minAllowedPrice)}.`,
+      );
+      return;
+    }
+
+    if (
+      currentProduct &&
+      priceChanged &&
+      !skipPriceApproval &&
+      Math.abs(nextProduct.price - currentProduct.price) / Math.max(currentProduct.price, 1) >= 0.15
+    ) {
+      const approval = buildCriticalApprovalRequirement({
+        action: 'price_change_large',
+        currentLabel: formatCurrency(currentProduct.price),
+        nextLabel: formatCurrency(nextProduct.price),
+        targetLabel: nextProduct.name,
+      });
+
+      requestStrongConfirmation({
+        action: 'approve_price_change',
+        approvalRequirement: approval,
+        detail: approval.detail,
+        entityId: nextProduct.id,
+        entityType: 'product',
+        message: approval.message,
+        minimumReasonLength: approval.minimumReasonLength,
+        onConfirm: () => persistProductDraft(true, skipStockApproval),
+        phrase: buildStrongConfirmationPhrase('approve_price_change', nextProduct.name),
+        reasonLabel: 'Motivo del cambio de precio',
+        reasonRequired: approval.requiresReason,
+        requiresRemote: true,
+        requiresOwnerApproval: approval.requiresOwner,
+        title: approval.title,
+      });
+      return;
+    }
+
+    if (
+      currentProduct &&
+      stockChanged &&
+      !skipStockApproval &&
+      shouldRequireLargeStockAdjustmentApproval(currentProduct.stock, nextProduct.stock)
+    ) {
+      const approval = buildCriticalApprovalRequirement({
+        action: 'stock_adjustment_large',
+        currentLabel: String(currentProduct.stock),
+        nextLabel: String(nextProduct.stock),
+        targetLabel: nextProduct.name,
+      });
+
+      requestStrongConfirmation({
+        action: 'approve_stock_adjustment',
+        approvalRequirement: approval,
+        detail: approval.detail,
+        entityId: nextProduct.id,
+        entityType: 'stock',
+        message: approval.message,
+        minimumReasonLength: approval.minimumReasonLength,
+        onConfirm: () => persistProductDraft(skipPriceApproval, true),
+        phrase: buildStrongConfirmationPhrase('approve_stock_adjustment', nextProduct.name),
+        reasonLabel: 'Motivo del ajuste de stock',
+        reasonRequired: approval.requiresReason,
+        requiresRemote: true,
+        requiresOwnerApproval: approval.requiresOwner,
+        title: approval.title,
+      });
+      return;
+    }
 
     let savedProducts = products;
 
@@ -331,6 +559,7 @@ export function useAdminProductMutations({
                 name: nextProduct.name,
                 tag: nextProduct.tag,
                 unit: nextProduct.unit,
+                barcode: nextProduct.barcode,
               }
             : {}),
           ...(canEditProductPrice
@@ -367,6 +596,7 @@ export function useAdminProductMutations({
         quantity: nextProduct.stock,
         previousStock: 0,
         nextStock: nextProduct.stock,
+        storeId: normalizeStoreId(nextProduct.storeId),
         type: 'entry',
         reason: 'Producto creado con stock inicial',
       });
@@ -394,41 +624,142 @@ export function useAdminProductMutations({
         : `${nextProduct.name} - precio ${nextProduct.price} - stock ${nextProduct.stock}`,
       priceChanged ? 'high' : 'normal',
       {
+        margin_rate: pricingSignal.marginRate,
+        margin_status: pricingSignal.status,
+        min_allowed_price: pricingSignal.minAllowedPrice,
         new_price: nextProduct.price,
         new_stock: nextProduct.stock,
+        previous_cost: currentProduct?.cost ?? null,
         previous_price: currentProduct?.price ?? null,
         previous_stock: currentProduct?.stock ?? null,
         price_changed: priceChanged,
+        suggested_price: pricingSignal.suggestedPrice,
+        storeId: normalizeStoreId(nextProduct.storeId),
         stock_changed: stockChanged,
       },
     );
     setProductDraft(null);
   };
 
+  const saveProductDraft = async () => persistProductDraft(false);
+
   const removeProduct = async (productId: string) => {
     if (!canDeleteProducts) {
-      Alert.alert('Accion no permitida', 'Solo el dueno puede eliminar productos.');
+      Alert.alert('Accion no permitida', 'Solo el dueno puede archivar productos.');
       return;
     }
 
     const product = products.find((item) => item.id === productId);
 
+    if (!product) {
+      Alert.alert('Producto no encontrado', 'Recarga el catalogo antes de archivar.');
+      return;
+    }
+
+    const approval = buildCriticalApprovalRequirement({
+      action: 'product_archive',
+      targetLabel: product.name,
+    });
+
     requestStrongConfirmation({
-      action: 'delete_product',
-      detail: product?.name ?? productId,
+      action: 'archive_product',
+      approvalRequirement: approval,
+      detail: product.name,
       entityId: productId,
       entityType: 'product',
-      message: 'Esta accion quita el producto del catalogo admin y de Supabase cuando haya conexion.',
-      onConfirm: async () => {
-        const nextProducts = products.filter((productItem) => productItem.id !== productId);
-        setProducts(nextProducts);
-        await saveProducts(nextProducts, { syncRemote: false });
-        await deleteProductById(productId);
-        await onRecordAudit('product_deleted', 'product', productId, product?.name ?? productId, 'high');
+      message: approval.message,
+      minimumReasonLength: approval.minimumReasonLength,
+      onConfirm: async (approvalReason) => {
+        try {
+          const archivedAt = new Date().toISOString();
+          const savedPatch = await saveProductPatch(
+            products,
+            productId,
+            {
+              active: false,
+              archivedAt,
+              archivedBy: currentAdminEmail ?? 'admin-local',
+              archiveReason: approvalReason ?? 'Archivado desde admin',
+            },
+            { expectedUpdatedAt: product.updatedAt },
+          );
+          setProducts(savedPatch.products);
+          setSelectedProductIds((current) => current.filter((selectedId) => selectedId !== productId));
+          await onRecordAudit(
+            'product_archived',
+            'product',
+            productId,
+            `${product.name} archivado: oculto del catalogo publico sin borrar historial.`,
+            'high',
+            {
+              active: false,
+              archived_at: archivedAt,
+              archived_by: currentAdminEmail ?? 'admin-local',
+              archive_reason: approvalReason ?? null,
+              previous_active: product.active,
+              storeId: normalizeStoreId(product.storeId ?? currentStoreId),
+            },
+          );
+        } catch (error) {
+          showProductConflictAlert();
+          throw error;
+        }
       },
-      phrase: buildStrongConfirmationPhrase('delete_product', product?.name ?? productId),
-      title: 'Eliminar producto',
+      phrase: buildStrongConfirmationPhrase('archive_product', product.name),
+      reasonLabel: 'Motivo para archivar',
+      reasonRequired: approval.requiresReason,
+      requiresRemote: true,
+      requiresOwnerApproval: approval.requiresOwner,
+      title: 'Archivar producto',
     });
+  };
+
+  const restoreProduct = async (productId: string) => {
+    if (!canDeleteProducts) {
+      Alert.alert('Accion no permitida', 'Solo el dueno puede restaurar productos archivados.');
+      return;
+    }
+
+    const product = products.find((item) => item.id === productId);
+
+    if (!product) {
+      Alert.alert('Producto no encontrado', 'Recarga el catalogo antes de restaurar.');
+      return;
+    }
+
+    if (!product.archivedAt) {
+      Alert.alert('Producto no archivado', `${product.name} solo esta pausado o activo.`);
+      return;
+    }
+
+    try {
+      const savedPatch = await saveProductPatch(
+        products,
+        productId,
+        {
+          active: true,
+          archivedAt: undefined,
+          archivedBy: undefined,
+          archiveReason: undefined,
+        },
+        { expectedUpdatedAt: product.updatedAt },
+      );
+      setProducts(savedPatch.products);
+      await onRecordAudit(
+        'product_restored',
+        'product',
+        productId,
+        `${product.name} restaurado al catalogo activo.`,
+        'high',
+        {
+          previous_archived_at: product.archivedAt,
+          restored_by: currentAdminEmail ?? 'admin-local',
+          storeId: normalizeStoreId(product.storeId ?? currentStoreId),
+        },
+      );
+    } catch {
+      showProductConflictAlert();
+    }
   };
 
   const toggleProductActive = async (productId: string) => {
@@ -440,6 +771,11 @@ export function useAdminProductMutations({
     const currentProduct = products.find((product) => product.id === productId);
 
     if (!currentProduct) {
+      return;
+    }
+
+    if (currentProduct.archivedAt) {
+      Alert.alert('Producto archivado', 'Restaura el producto antes de pausar o reactivar venta.');
       return;
     }
 
@@ -489,7 +825,7 @@ export function useAdminProductMutations({
       for (const productId of selectedProductIds) {
         const product = nextProducts.find((item) => item.id === productId);
 
-        if (!product || product.active === active) {
+        if (!product || product.archivedAt || product.active === active) {
           continue;
         }
 
@@ -529,6 +865,12 @@ export function useAdminProductMutations({
     let nextProducts = products;
 
     for (const productId of selectedProductIds) {
+      const product = nextProducts.find((item) => item.id === productId);
+
+      if (product?.archivedAt) {
+        continue;
+      }
+
       nextProducts = await adjustStock(productId, 10, 'Entrada masiva de mercaderia', nextProducts);
     }
 
@@ -554,12 +896,17 @@ export function useAdminProductMutations({
       'unit',
       'tag',
       'active',
+      'archivedAt',
+      'archivedBy',
+      'archiveReason',
+      'barcode',
       'cost',
       'oldPrice',
+      'storeId',
     ];
     const rows = [
       headers,
-      ...products.map((product) => [
+      ...(productExportRows ?? products).map((product) => [
         product.id,
         product.name,
         product.description,
@@ -571,8 +918,13 @@ export function useAdminProductMutations({
         product.unit,
         product.tag ?? '',
         product.active ? 'true' : 'false',
+        product.archivedAt ?? '',
+        product.archivedBy ?? '',
+        product.archiveReason ?? '',
+        product.barcode ?? '',
         product.cost === undefined ? '' : String(product.cost),
         product.oldPrice === undefined ? '' : String(product.oldPrice),
+        normalizeStoreId(product.storeId),
       ]),
     ];
     const csv = rows.map((row) => row.map(escapeCsvValue).join(',')).join('\n');
@@ -588,7 +940,7 @@ export function useAdminProductMutations({
     } catch {
       Alert.alert('No se pudo exportar', 'Intenta nuevamente o revisa permisos para compartir archivos.');
     } finally {
-      await onRecordAudit('products_exported', 'product', 'csv', `${products.length} productos`);
+      await onRecordAudit('products_exported', 'product', 'csv', `${(productExportRows ?? products).length} productos`);
     }
   };
 
@@ -630,9 +982,16 @@ export function useAdminProductMutations({
       const oldPrice = Number(readValue(row, 'oldPrice'));
       const id = readValue(row, 'id') || `${createProductId()}-${rowIndex}`;
       const existingProduct = products.find((product) => product.id === id);
+      const storeId = normalizeStoreId(readValue(row, 'storeId') || existingProduct?.storeId || currentStoreId);
+      const archivedAt = readValue(row, 'archivedAt') || undefined;
+      const active = readValue(row, 'active') ? readValue(row, 'active').toLowerCase() !== 'false' : true;
 
       return [{
-        active: readValue(row, 'active') ? readValue(row, 'active').toLowerCase() !== 'false' : true,
+        active: archivedAt ? false : active,
+        archivedAt,
+        archivedBy: readValue(row, 'archivedBy') || undefined,
+        archiveReason: readValue(row, 'archiveReason') || undefined,
+        barcode: readValue(row, 'barcode') || undefined,
         categoryId: readValue(row, 'categoryId') || adminCategories.find((category) => category.id !== 'all')?.id || 'groceries',
         cost: Number.isNaN(cost) ? undefined : cost,
         description: readValue(row, 'description') || 'Producto disponible para pedido.',
@@ -645,6 +1004,7 @@ export function useAdminProductMutations({
         rating: existingProduct?.rating ?? 4.7,
         soldCount: existingProduct?.soldCount ?? 0,
         stock: Math.max(0, stock),
+        storeId,
         tag: readValue(row, 'tag') || undefined,
         unit: readValue(row, 'unit') || 'unidad',
       }];
@@ -680,6 +1040,10 @@ export function useAdminProductMutations({
           importedProduct.id,
           {
             active: importedProduct.active,
+            archivedAt: importedProduct.archivedAt,
+            archivedBy: importedProduct.archivedBy,
+            archiveReason: importedProduct.archiveReason,
+            barcode: importedProduct.barcode,
             categoryId: importedProduct.categoryId,
             cost: importedProduct.cost,
             description: importedProduct.description,
@@ -688,6 +1052,7 @@ export function useAdminProductMutations({
             name: importedProduct.name,
             oldPrice: importedProduct.oldPrice,
             price: importedProduct.price,
+            storeId: importedProduct.storeId,
             tag: importedProduct.tag,
             unit: importedProduct.unit,
           },
@@ -720,8 +1085,11 @@ export function useAdminProductMutations({
     applyBulkRestock,
     exportProductsCsv,
     importProductsCsv,
+    isUploadingProductImage,
     openProductModal,
+    pickProductImage,
     removeProduct,
+    restoreProduct,
     saveProductDraft,
     toggleProductActive,
     toggleProductSelection,

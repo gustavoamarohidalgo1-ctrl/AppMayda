@@ -9,6 +9,7 @@ dist/
 dist-client/
 web-build/
 expo-env.d.ts
+supabase/.temp/
 
 # Native
 .kotlin/
@@ -41,6 +42,9 @@ yarn-error.*
 .e2e-dist/
 playwright-report/
 test-results/
+docs/staging-seed-manifest.json
+docs/staging-backup-drill-report.json
+docs/mobile-real-test-evidence.json
 
 # generated native folders
 /ios

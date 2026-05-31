@@ -1,4 +1,5 @@
 export { OutboxConflictPanel } from './components/OutboxConflictPanel';
+export { OutboxQueuePanel } from './components/OutboxQueuePanel';
 export { SyncCenterPanel } from './components/SyncCenterPanel';
 export * from './services/outboxConflictService';
 export * from './services/outboxExecutorService';
@@ -11,4 +12,3 @@ export * from './utils/storageJson';
 export * from './utils/supabaseRealtime';
 export * from './utils/syncCenter';
 export * from './utils/syncDiagnostics';
-

@@ -1,0 +1,19 @@
+appId: com.appmayda.admin
+name: Admin local login and observability
+tags:
+  - mobile
+  - admin
+---
+- launchApp:
+    clearState: true
+- assertVisible: "Mayda Admin"
+- tapOn:
+    id: "admin-local-pin-input"
+- inputText: "2468"
+- hideKeyboard
+- tapOn:
+    id: "admin-login-submit-button"
+    retryTapIfNoChange: true
+- assertVisible: "Inicio"
+- assertVisible:
+    id: "admin-observability-strip"

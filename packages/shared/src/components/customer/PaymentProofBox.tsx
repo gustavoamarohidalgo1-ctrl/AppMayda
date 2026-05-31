@@ -62,13 +62,21 @@ export function PaymentProofBox({
   return (
     <AppPanel variant="muted" style={styles.box}>
       <View style={styles.header}>
-        <Text style={styles.title}>Comprobante {paymentMethod}</Text>
+        <View style={styles.titleCopy}>
+          <Text style={styles.title}>Comprobante {paymentMethod}</Text>
+          <Text style={styles.subtitle}>Registra la operacion para que tienda valide el pago sin ida y vuelta.</Text>
+        </View>
         {statusMeta ? (
-          <View style={[styles.statusPill, statusMeta.style]}>
+          <View testID="payment-proof-status" style={[styles.statusPill, statusMeta.style]}>
             {statusMeta.icon}
             <Text style={[styles.statusText, statusMeta.textStyle]}>{statusMeta.label}</Text>
           </View>
         ) : null}
+      </View>
+      <View style={styles.guide}>
+        <ProofGuideStep label="1" text={`Paga por ${paymentMethod}`} />
+        <ProofGuideStep label="2" text="Copia el numero" />
+        <ProofGuideStep label="3" text="Adjunta captura" />
       </View>
       <AppTextField
         icon={<ReceiptText color="#64748b" size={18} />}
@@ -76,6 +84,7 @@ export function PaymentProofBox({
         keyboardType="number-pad"
         label="Numero de operacion"
         placeholder="Ej. 845219"
+        testID="payment-operation-number-input"
         value={operationNumber}
         onChangeText={onChangeOperationNumber}
       />
@@ -83,6 +92,7 @@ export function PaymentProofBox({
         <AppButton
           icon={<ReceiptText color="#0f766e" size={16} strokeWidth={2.6} />}
           label={paymentProofImage ? 'Cambiar imagen' : 'Adjuntar imagen'}
+          testID="payment-proof-pick-button"
           variant="success"
           onPress={onPickPaymentProofImage}
         />
@@ -90,14 +100,19 @@ export function PaymentProofBox({
           <AppButton
             icon={<X color="#b42318" size={16} strokeWidth={2.6} />}
             label="Quitar"
+            testID="payment-proof-remove-button"
             variant="danger"
             onPress={onRemovePaymentProofImage}
           />
         ) : null}
       </View>
       {paymentProofImage ? (
-        <View style={styles.preview}>
-          <Image source={{ uri: paymentProofImage.uri }} style={styles.previewImage as ImageStyle} />
+        <View testID="payment-proof-preview" style={styles.preview}>
+          <Image
+            source={{ uri: paymentProofImage.uri }}
+            style={styles.previewImage as ImageStyle}
+            testID="payment-proof-preview-image"
+          />
           <View style={styles.previewCopy}>
             <Text numberOfLines={1} style={styles.previewText}>
               {paymentProofImage.fileName || 'Imagen adjunta'}
@@ -115,6 +130,17 @@ export function PaymentProofBox({
   );
 }
 
+function ProofGuideStep({ label, text }: { label: string; text: string }) {
+  return (
+    <View style={styles.guideStep}>
+      <View style={styles.guideStepBadge}>
+        <Text style={styles.guideStepBadgeText}>{label}</Text>
+      </View>
+      <Text style={styles.guideStepText}>{text}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   actions: {
     flexDirection: 'row',
@@ -126,10 +152,47 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   header: {
-    alignItems: 'center',
+    alignItems: 'flex-start',
     flexDirection: 'row',
     gap: 8,
     justifyContent: 'space-between',
+  },
+  guide: {
+    backgroundColor: '#ffffff',
+    borderColor: '#dbe4ee',
+    borderRadius: 8,
+    borderWidth: 1,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+    padding: 8,
+  },
+  guideStep: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    flexGrow: 1,
+    gap: 6,
+    minWidth: 112,
+  },
+  guideStepBadge: {
+    alignItems: 'center',
+    backgroundColor: '#0f766e',
+    borderRadius: 8,
+    height: 22,
+    justifyContent: 'center',
+    width: 22,
+  },
+  guideStepBadgeText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '900',
+  },
+  guideStepText: {
+    color: '#475569',
+    flex: 1,
+    fontSize: 11,
+    fontWeight: '800',
   },
   input: {
     fontSize: 14,
@@ -223,5 +286,15 @@ const styles = StyleSheet.create({
     color: '#0f172a',
     fontSize: 14,
     fontWeight: '900',
+  },
+  subtitle: {
+    color: '#64748b',
+    fontSize: 11,
+    fontWeight: '700',
+    lineHeight: 15,
+    marginTop: 2,
+  },
+  titleCopy: {
+    flex: 1,
   },
 });

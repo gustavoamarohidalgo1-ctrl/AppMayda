@@ -24,9 +24,13 @@ export type OutboxEntry<Payload = unknown> = {
   id: string;
   lastAttemptAt?: string;
   lastError?: string;
+  localSnapshot?: unknown;
   nextAttemptAt: string;
   payload: Payload;
   priority: OutboxPriority;
+  remoteActor?: string;
+  remoteSnapshot?: unknown;
+  remoteUpdatedAt?: string;
   status: OutboxStatus;
   updatedAt: string;
 };
@@ -38,6 +42,42 @@ export type OutboxSummary = {
   readyCount: number;
   syncingCount: number;
   total: number;
+};
+
+export const outboxActionLabels: Record<OutboxActionType, string> = {
+  admin_cash_close: 'Cierre de caja',
+  admin_courier_assignment: 'Asignacion de repartidor',
+  admin_customer_note: 'Nota de cliente',
+  admin_order_status_change: 'Estado de pedido',
+  admin_payment_status_change: 'Estado de pago',
+  admin_product_patch: 'Edicion de producto',
+  admin_product_upsert: 'Producto nuevo',
+  admin_purchase_entry: 'Entrada de mercaderia',
+  admin_stock_adjustment: 'Ajuste de stock',
+  customer_order_create: 'Pedido cliente',
+  customer_payment_proof_upload: 'Comprobante de pago',
+};
+
+export const outboxStatusLabels: Record<OutboxStatus, string> = {
+  conflict: 'Conflicto',
+  failed: 'Fallido',
+  queued: 'En cola',
+  synced: 'Sincronizado',
+  syncing: 'Sincronizando',
+};
+
+export const outboxPriorityLabels: Record<OutboxPriority, string> = {
+  high: 'Alta',
+  low: 'Baja',
+  normal: 'Normal',
+};
+
+export const outboxStatusTones: Record<OutboxStatus, 'blue' | 'green' | 'neutral' | 'red' | 'yellow'> = {
+  conflict: 'red',
+  failed: 'red',
+  queued: 'yellow',
+  synced: 'green',
+  syncing: 'blue',
 };
 
 export const OUTBOX_STALE_SYNCING_MS = 2 * 60 * 1000;
@@ -279,3 +319,85 @@ export const sortOutboxEntriesForAttempt = (entries: OutboxEntry[], now = new Da
 
 export const isOutboxConflictError = (errorMessage: string) =>
   /conflict|duplicate|not_found|invalid_order_status_transition|product_changed_since_loaded|product_not_found|order_not_found|insufficient_admin_role|invalid_purchase_quantity/i.test(errorMessage);
+
+export const getOutboxActionLabel = (actionType: OutboxActionType) =>
+  outboxActionLabels[actionType] ?? actionType;
+
+export const getOutboxActionOfflineExplanation = (actionType: OutboxActionType) => {
+  const explanations: Record<OutboxActionType, string> = {
+    admin_cash_close: 'Queda retenido porque afecta caja y reportes; sincroniza antes de cerrar el dia definitivo.',
+    admin_courier_assignment: 'La asignacion queda local hasta que Supabase confirme al repartidor.',
+    admin_customer_note: 'La nota se guarda localmente y se subira al CRM cuando vuelva la conexion.',
+    admin_order_status_change: 'El estado del pedido se conserva en cola para mantener el orden de cambios.',
+    admin_payment_status_change: 'El cambio de pago queda pendiente porque afecta conciliacion y caja.',
+    admin_product_patch: 'La edicion queda local y se validara contra la version remota antes de aplicar.',
+    admin_product_upsert: 'El producto nuevo queda local hasta que pueda crearse en Supabase.',
+    admin_purchase_entry: 'La compra queda en cola porque mueve inventario, caja y cuentas por pagar.',
+    admin_stock_adjustment: 'El ajuste queda pendiente para evitar diferencias con inventario remoto.',
+    customer_order_create: 'El pedido del cliente se guardo localmente y espera subida a Supabase.',
+    customer_payment_proof_upload: 'El comprobante espera conexion para subir el archivo y asociarlo al pedido.',
+  };
+
+  return explanations[actionType] ?? 'La accion se mantiene local hasta recuperar conexion remota.';
+};
+
+export const getOutboxEntryRetryLabel = (entry: Pick<OutboxEntry, 'actionType'>) => {
+  if (entry.actionType === 'admin_order_status_change' || entry.actionType === 'admin_payment_status_change' || entry.actionType === 'customer_order_create') {
+    return 'Sincronizar este pedido';
+  }
+
+  if (entry.actionType === 'admin_product_patch' || entry.actionType === 'admin_product_upsert' || entry.actionType === 'admin_stock_adjustment') {
+    return 'Sincronizar este producto';
+  }
+
+  if (entry.actionType === 'admin_cash_close') {
+    return 'Sincronizar este cierre';
+  }
+
+  return 'Sincronizar esta accion';
+};
+
+export const getOutboxStatusLabel = (status: OutboxStatus) =>
+  outboxStatusLabels[status] ?? status;
+
+export const getOutboxPriorityLabel = (priority: OutboxPriority) =>
+  outboxPriorityLabels[priority] ?? priority;
+
+export const getOutboxStatusTone = (status: OutboxStatus) =>
+  outboxStatusTones[status] ?? 'neutral';
+
+export const isOutboxEntryPending = (entry: OutboxEntry) =>
+  entry.status === 'queued' || entry.status === 'failed' || entry.status === 'syncing' || entry.status === 'conflict';
+
+export const sortOutboxEntriesForDisplay = (entries: OutboxEntry[], now = new Date()) =>
+  [...entries]
+    .filter(isOutboxEntryPending)
+    .sort((first, second) => {
+      const statusRank: Record<OutboxStatus, number> = {
+        conflict: 0,
+        failed: 1,
+        queued: 2,
+        syncing: 3,
+        synced: 4,
+      };
+      const statusDelta = statusRank[first.status] - statusRank[second.status];
+
+      if (statusDelta !== 0) {
+        return statusDelta;
+      }
+
+      const firstReady = shouldAttemptOutboxEntry(first, now) ? 0 : 1;
+      const secondReady = shouldAttemptOutboxEntry(second, now) ? 0 : 1;
+
+      if (firstReady !== secondReady) {
+        return firstReady - secondReady;
+      }
+
+      const priorityDelta = priorityRank[first.priority] - priorityRank[second.priority];
+
+      if (priorityDelta !== 0) {
+        return priorityDelta;
+      }
+
+      return Date.parse(first.nextAttemptAt) - Date.parse(second.nextAttemptAt);
+    });
